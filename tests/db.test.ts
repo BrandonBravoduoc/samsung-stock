@@ -1,0 +1,152 @@
+/* Pruebas de punta a punta: API (server/handler.ts) + reglas SQL (db/schema.sql) sobre un PostgreSQL real.
+   Uso:  TEST_DATABASE_URL=postgresql://... npm run test:db
+   Crea un esquema temporal, corre todo ahí y lo borra al final (no toca tus tablas reales).
+   Con Neon, usa una rama de pruebas y la conexión SIN pooler (sin "-pooler" en el host). */
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import pg from 'pg';
+import { authConfigFromEnv, createToken } from '../server/auth.js';
+import type { Db } from '../server/db.js';
+import { createHandler } from '../server/handler.js';
+import type { Action, Params, Product, Result, Sale, StockMovement } from '../src/shared/types.js';
+
+const url = process.env.TEST_DATABASE_URL;
+if (!url) { console.error('Define TEST_DATABASE_URL para correr estas pruebas.'); process.exit(1); }
+
+pg.types.setTypeParser(1082, (v: string) => v);
+const schema = `ss_test_${Date.now()}`;
+const admin = new pg.Pool({ connectionString: url, max: 1 });
+const pool = new pg.Pool({ connectionString: url, max: 15, options: `-c search_path=${schema},public` });
+const db: Db = { query: async <T>(t: string, p: unknown[] = []) => (await pool.query(t, p)).rows as T[] };
+const cfg = authConfigFromEnv({ APP_PIN: '2468', DATABASE_URL: url } as NodeJS.ProcessEnv);
+const handle = createHandler(() => db, () => cfg);
+const cookie = `ss_session=${createToken(cfg)}`;
+
+class Fail extends Error { constructor(public code: string, message: string) { super(message); } }
+async function rpc<A extends Action>(action: A, params: Params<A>): Promise<Result<A>> {
+  const r = await handle(new Request('https://t/api/rpc', {
+    method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ action, params }),
+  }));
+  const body = await r.json() as Result<A> | { error: { code: string; message: string } };
+  if (typeof body === 'object' && body && 'error' in body) throw new Fail(body.error.code, body.error.message);
+  return body as Result<A>;
+}
+const rejects = async (p: Promise<unknown>, code: string): Promise<void> => {
+  await assert.rejects(p, (e: unknown) => e instanceof Fail && e.code === code, `se esperaba ${code}`);
+};
+const stockOf = async (id: string): Promise<number> => (await rpc('core', {})).products.find((p) => p.id === id)?.stock ?? NaN;
+const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Santiago' }).format(new Date());
+const tok = (): string => crypto.randomUUID();
+
+const base = { name: 'TV de prueba', model: 'QN55TEST', technology: 'QLED', low_stock_threshold: 2, needs_review: false, review_note: '' };
+let p1 = '', p2 = '';
+
+before(async () => {
+  await admin.query(`create schema ${schema}`);
+  const c = await pool.connect();
+  try { await c.query(await readFile('db/schema.sql', 'utf8')); } finally { c.release(); }
+});
+after(async () => {
+  await pool.end();
+  await admin.query(`drop schema ${schema} cascade`);
+  await admin.end();
+});
+
+test('Productos: crear con stock inicial, duplicados y UPC inválido', async () => {
+  p1 = (await rpc('createProduct', { product: { ...base, short_code: 'TEST001', upc: '036000291452', inches: 55, price: 799990 }, initialStock: 3 })).id;
+  p2 = (await rpc('createProduct', { product: { ...base, short_code: 'TEST002', model: 'QN65TEST', upc: '4006381333931', inches: 65, price: 1499990 } })).id;
+  assert.equal(await stockOf(p1), 3);
+  assert.equal(await stockOf(p2), 0);
+  await rejects(rpc('createProduct', { product: { ...base, short_code: 'test001 ', upc: null, inches: 55, price: 1 } }), 'DUPLICADO');
+  await rejects(rpc('createProduct', { product: { ...base, short_code: 'X', upc: '036000291452', inches: 55, price: 1 } }), 'DUPLICADO');
+  await rejects(rpc('createProduct', { product: { ...base, short_code: 'X', upc: '123', inches: 55, price: 1 } }), 'DATO_INVALIDO');
+});
+
+test('Movimientos de stock manuales', async () => {
+  await rejects(rpc('adjustStock', { product: p1, kind: 'inicial', qty: 5, note: '' }), 'STOCK_INICIAL_EXISTE');
+  await rpc('adjustStock', { product: p1, kind: 'entrada', qty: 2, note: 'llegó pedido' });
+  assert.equal(await stockOf(p1), 5);
+  await rpc('adjustStock', { product: p1, kind: 'salida', qty: 1, note: 'merma' });
+  assert.equal(await stockOf(p1), 4);
+  await rejects(rpc('adjustStock', { product: p1, kind: 'salida', qty: 99, note: '' }), 'STOCK_INSUFICIENTE');
+});
+
+test('Venta: descuenta stock, precio libre, no duplica y guarda el vendedor', async () => {
+  const t = tok();
+  const s = await rpc('registerSale', { product: p1, qty: 1, price: 749990, token: t, seller: 'Brandon', allowNegative: false });
+  assert.equal(s.total, 749990); assert.equal(s.duplicate, false); assert.equal(s.seller_name, 'Brandon'); assert.equal(s.sale_date, today);
+  assert.equal(await stockOf(p1), 3);
+  const again = await rpc('registerSale', { product: p1, qty: 1, price: 749990, token: t, seller: 'Brandon', allowNegative: false });
+  assert.equal(again.duplicate, true, 'doble toque no duplica');
+  assert.equal(await stockOf(p1), 3);
+  const core = await rpc('core', {});
+  assert.equal(core.products.find((p) => p.id === p1)?.price, 799990, 'precio de catálogo no cambia');
+  assert.deepEqual(core.sellers, ['Brandon']);
+  await rejects(rpc('registerSale', { product: p1, qty: 1, price: 0, token: tok(), seller: '', allowNegative: false }), 'DATO_INVALIDO');
+  await rejects(rpc('registerSale', { product: p1, qty: 0, price: 100, token: tok(), seller: '', allowNegative: false }), 'DATO_INVALIDO');
+});
+
+test('12 ventas simultáneas sobre 3 unidades: se aprueban exactamente 3', async () => {
+  const id = (await rpc('createProduct', { product: { ...base, short_code: 'CONC', upc: null, inches: 50, price: 100 }, initialStock: 3 })).id;
+  const results = await Promise.allSettled(Array.from({ length: 12 }, () =>
+    rpc('registerSale', { product: id, qty: 1, price: 100, token: tok(), seller: '', allowNegative: false })));
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 3);
+  assert.ok(results.filter((r) => r.status === 'rejected').every((r) => (r.reason as Fail).code === 'STOCK_INSUFICIENTE'));
+  assert.equal(await stockOf(id), 0);
+  await rpc('deleteProduct', { id });
+});
+
+test('Venta sin stock: se rechaza salvo que se confirme la excepción', async () => {
+  await rejects(rpc('registerSale', { product: p1, qty: 50, price: 700000, token: tok(), seller: '', allowNegative: false }), 'STOCK_INSUFICIENTE');
+  const t = tok();
+  const s = await rpc('registerSale', { product: p1, qty: 50, price: 700000, token: t, seller: 'Vania', allowNegative: true });
+  assert.equal(s.stock_override, true);
+  assert.equal(await stockOf(p1), 3 - 50);
+  const v = await rpc('voidSale', { id: s.id, reason: 'error de digitación' });
+  assert.equal(v.status, 'anulada');
+  assert.equal(await stockOf(p1), 3, 'anular devuelve el stock');
+  await rejects(rpc('voidSale', { id: s.id, reason: 'otra vez' }), 'YA_ANULADA');
+  await rejects(rpc('voidSale', { id: s.id, reason: 'x' }), 'DATO_INVALIDO');
+});
+
+test('Estadísticas, filtros de ventas e historial', async () => {
+  const st = await rpc('stats', { from: today, to: today });
+  assert.equal(st.days.length, 1);
+  assert.deepEqual(st.days[0], { day: today, ops: 4, units: 4, total: 749990 + 300 }, 'las anuladas no suman');
+  assert.equal(st.models[0]?.short_code, 'TEST001');
+  const all: Sale[] = await rpc('sales', { from: today, to: today });
+  assert.equal(all.length, 5);
+  assert.equal((await rpc('sales', { from: today, to: today, status: 'activa' })).length, 4);
+  assert.equal((await rpc('sales', { from: today, to: today, seller: 'Vania' })).length, 1);
+  assert.equal((await rpc('sales', { from: today, to: today, product: p1 })).length, 2);
+  const one = await rpc('sale', { id: all[0]?.id ?? '' });
+  assert.equal(typeof one.unit_price, 'number');
+  const mv: StockMovement[] = await rpc('movements', { from: today, to: today, product: p1 });
+  assert.deepEqual(mv.map((m) => m.kind).sort(), ['anulacion_venta', 'entrada', 'inicial', 'salida', 'venta', 'venta'].sort());
+  assert.equal(mv[0]?.short_code, 'TEST001');
+  const audit = await rpc('audit', { from: today, to: today });
+  assert.ok(audit.length >= 10);
+  assert.ok(audit.some((a) => a.action === 'venta_anulada'));
+});
+
+test('Metas', async () => {
+  await rpc('setGoals', { daily: 2_000_000, monthly: 30_000_000 });
+  assert.deepEqual((await rpc('core', {})).goals, { daily: 2_000_000, monthly: 30_000_000 });
+  await rejects(rpc('setGoals', { daily: -1, monthly: 0 }), 'DATO_INVALIDO');
+});
+
+test('Editar y eliminar producto conserva el historial', async () => {
+  await rpc('updateProduct', { id: p2, product: { ...base, short_code: 'TEST002', model: 'QN65NEW', upc: '4006381333931', inches: 65, price: 1399990 } });
+  let core = await rpc('core', {});
+  const p = core.products.find((x) => x.id === p2) as Product;
+  assert.equal(p.model, 'QN65NEW'); assert.equal(p.price, 1399990);
+  await rpc('deleteProduct', { id: p1 });
+  core = await rpc('core', {});
+  assert.ok(!core.products.some((x) => x.id === p1), 'ya no aparece en el catálogo');
+  assert.equal((await rpc('sales', { from: today, to: today, product: p1 })).length, 2, 'sus ventas siguen');
+  await rejects(rpc('registerSale', { product: p1, qty: 1, price: 1, token: tok(), seller: '', allowNegative: false }), 'PRODUCTO_NO_ENCONTRADO');
+  await rejects(rpc('deleteProduct', { id: p1 }), 'NO_ENCONTRADO');
+  // Al eliminarlo se libera el código corto y el UPC para un producto nuevo
+  await rpc('createProduct', { product: { ...base, short_code: 'TEST001', upc: '036000291452', inches: 55, price: 1 } });
+});

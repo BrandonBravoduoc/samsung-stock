@@ -1,0 +1,117 @@
+/* Tipos compartidos entre el navegador (src/client) y el servidor (server/, api/). */
+
+export type MovementKind = 'inicial' | 'entrada' | 'salida' | 'venta' | 'anulacion_venta';
+export type ManualMovementKind = 'inicial' | 'entrada' | 'salida';
+export type SaleStatus = 'activa' | 'anulada';
+
+/** Datos editables de un producto (lo que se envía al crear o editar). */
+export interface ProductInput {
+  short_code: string;
+  name: string;
+  model: string;
+  upc: string | null;
+  inches: number | null;
+  technology: string;
+  price: number;
+  low_stock_threshold: number;
+  needs_review: boolean;
+  review_note: string;
+}
+
+/** Producto tal como lo devuelve la vista products_stock. */
+export interface Product extends ProductInput {
+  id: string;
+  active: boolean;
+  stock: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Sale {
+  id: string;
+  client_token: string;
+  product_id: string;
+  short_code: string;
+  product_name: string;
+  model: string;
+  inches: number | null;
+  technology: string;
+  qty: number;
+  unit_price: number;
+  total: number;
+  seller_name: string;
+  sold_at: string;
+  sale_date: string;
+  status: SaleStatus;
+  stock_override: boolean;
+  voided_at: string | null;
+  void_reason: string | null;
+}
+
+export interface StockMovement {
+  id: number;
+  product_id: string;
+  kind: MovementKind;
+  qty: number;
+  sale_id: string | null;
+  note: string;
+  created_at: string;
+  short_code: string;
+  model: string;
+  name: string;
+  inches: number | null;
+  technology: string;
+}
+
+export interface AuditEntry {
+  id: number;
+  action: string;
+  entity: string;
+  entity_id: string | null;
+  detail: unknown;
+  created_at: string;
+}
+
+export interface DayStat { day: string; ops: number; units: number; total: number }
+export interface ModelStat { short_code: string; product_name: string; model: string; inches: number | null; units: number; total: number }
+export interface Goals { daily: number; monthly: number }
+
+/** Producto leído desde el CSV del catálogo, antes de guardarlo. */
+export interface CatalogItem extends ProductInput { initial_stock: number }
+
+/**
+ * Contrato de la API: cada acción tiene sus parámetros y su respuesta.
+ * El cliente llama a POST /api/rpc con { action, params }.
+ */
+export interface Api {
+  login: { params: { pin: string }; result: { ok: true } };
+  logout: { params: Record<string, never>; result: { ok: true } };
+  session: { params: Record<string, never>; result: { authenticated: boolean } };
+
+  core: { params: Record<string, never>; result: { products: Product[]; goals: Goals; sellers: string[] } };
+  stats: { params: { from: string; to: string }; result: { days: DayStat[]; models: ModelStat[] } };
+
+  sales: { params: { from: string; to: string; status?: SaleStatus | ''; product?: string; seller?: string }; result: Sale[] };
+  sale: { params: { id: string }; result: Sale };
+  movements: { params: { from: string; to: string; product?: string }; result: StockMovement[] };
+  audit: { params: { from: string; to: string }; result: AuditEntry[] };
+
+  createProduct: { params: { product: ProductInput; initialStock?: number; stockNote?: string }; result: { id: string } };
+  updateProduct: { params: { id: string; product: ProductInput }; result: { ok: true } };
+  deleteProduct: { params: { id: string }; result: { ok: true } };
+  adjustStock: { params: { product: string; kind: ManualMovementKind; qty: number; note: string }; result: { ok: true } };
+
+  registerSale: {
+    params: { product: string; qty: number; price: number; token: string; seller: string; allowNegative: boolean };
+    result: Sale & { duplicate: boolean };
+  };
+  voidSale: { params: { id: string; reason: string }; result: Sale };
+  setGoals: { params: { daily: number; monthly: number }; result: { ok: true } };
+}
+
+export type Action = keyof Api;
+export type Params<A extends Action> = Api[A]['params'];
+export type Result<A extends Action> = Api[A]['result'];
+
+/** Error con código de negocio (STOCK_INSUFICIENTE, PIN_INCORRECTO, ...). */
+export interface ApiErrorBody { error: { code: string; message: string } }
