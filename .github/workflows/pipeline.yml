@@ -1,20 +1,12 @@
 # =====================================================================
-# SAMSUNG STOCK - Pipeline de integración y despliegue continuo
+# SAMSUNG STOCK - Pruebas automáticas
 #
-#   Pull request a main  ->  pruebas  ->  despliegue de PREVISUALIZACIÓN en Vercel
-#   Push a main          ->  pruebas  ->  migración en Neon  ->  despliegue a PRODUCCIÓN
-#                                                             ->  verificación de salud
-#   Push a otra rama     ->  solo pruebas
-#
-# Secretos necesarios (GitHub > Settings > Secrets and variables > Actions):
-#   VERCEL_TOKEN        token de Vercel (vercel.com/account/tokens)
-#   VERCEL_ORG_ID       de .vercel/project.json (tras "npx vercel link")
-#   VERCEL_PROJECT_ID   de .vercel/project.json
-#   NEON_DATABASE_URL   conexión DIRECTA de Neon (sin "-pooler"), solo para migrar
-# Variable opcional (pestaña "Variables"):
-#   PRODUCTION_URL      tu dominio de producción, para la verificación final
+# En cada push y pull request revisa que el proyecto esté sano.
+# La publicación la hace Vercel por su cuenta (integración con GitHub):
+#   push a main -> producción   |   otras ramas / PR -> previsualización
+# Este workflow no necesita secretos.
 # =====================================================================
-name: Pipeline
+name: Pruebas
 
 on:
   push:
@@ -26,21 +18,15 @@ on:
 permissions:
   contents: read
 
-# Un push nuevo cancela las pruebas viejas de la misma rama (pero nunca un despliegue a producción a medias).
+# Un push nuevo cancela las pruebas anteriores de la misma rama.
 concurrency:
-  group: pipeline-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: pruebas-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   NODE_VERSION: '22'
-  VERCEL_CLI: vercel@latest
-  VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
-  VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
 
 jobs:
-  # ---------------------------------------------------------------
-  # 1. Calidad: tipos, pruebas unitarias y compilación
-  # ---------------------------------------------------------------
   checks:
     name: Tipos, pruebas y build
     runs-on: ubuntu-latest
@@ -59,9 +45,6 @@ jobs:
       - name: Compilar frontend
         run: npm run build
 
-  # ---------------------------------------------------------------
-  # 2. Integración: API + reglas SQL + navegador contra PostgreSQL real
-  # ---------------------------------------------------------------
   integration:
     name: Base de datos y navegador
     runs-on: ubuntu-latest
@@ -87,8 +70,8 @@ jobs:
       - run: npm ci
       - name: Validar que schema.sql se puede ejecutar dos veces (idempotente)
         run: |
-          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -f db/schema.sql
-          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -f db/schema.sql
+          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -1 -f db/schema.sql
+          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -1 -f db/schema.sql
       - name: Pruebas de API + reglas SQL
         run: npm run test:db
       - name: Instalar Chromium
@@ -106,103 +89,3 @@ jobs:
           path: ${{ runner.temp }}/*.png
           if-no-files-found: ignore
           retention-days: 7
-
-  # ---------------------------------------------------------------
-  # 3a. Previsualización: cada pull request tiene su propio enlace
-  # ---------------------------------------------------------------
-  preview:
-    name: Desplegar previsualización
-    needs: [checks, integration]
-    # Los PR desde forks no reciben secretos: se omiten.
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    environment:
-      name: preview
-      url: ${{ steps.deploy.outputs.url }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-      - run: npm ci
-      - name: Traer configuración de Vercel (preview)
-        run: npx --yes ${{ env.VERCEL_CLI }} pull --yes --environment=preview --token=${{ secrets.VERCEL_TOKEN }}
-      - name: Compilar con Vercel
-        run: npx --yes ${{ env.VERCEL_CLI }} build --token=${{ secrets.VERCEL_TOKEN }}
-      - name: Publicar
-        id: deploy
-        run: |
-          url=$(npx --yes ${{ env.VERCEL_CLI }} deploy --prebuilt --token=${{ secrets.VERCEL_TOKEN }})
-          echo "url=$url" >> "$GITHUB_OUTPUT"
-          echo "### Previsualización lista: $url" >> "$GITHUB_STEP_SUMMARY"
-
-  # ---------------------------------------------------------------
-  # 3b. Producción: solo desde main, después de que todo pase
-  # ---------------------------------------------------------------
-  migrate:
-    name: Migrar base de datos (Neon)
-    needs: [checks, integration]
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    environment: production
-    concurrency:
-      group: produccion
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@v4
-      - name: Aplicar db/schema.sql (idempotente, no borra datos)
-        env:
-          DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
-        run: |
-          if [ -z "$DATABASE_URL" ]; then echo "::error::Falta el secreto NEON_DATABASE_URL"; exit 1; fi
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -1 -f db/schema.sql
-          echo "Esquema aplicado en Neon." >> "$GITHUB_STEP_SUMMARY"
-
-  production:
-    name: Desplegar a producción
-    needs: migrate
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    environment:
-      name: production
-      url: ${{ steps.deploy.outputs.url }}
-    concurrency:
-      group: produccion
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-      - run: npm ci
-      - name: Traer configuración de Vercel (production)
-        run: npx --yes ${{ env.VERCEL_CLI }} pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
-      - name: Compilar con Vercel
-        run: npx --yes ${{ env.VERCEL_CLI }} build --prod --token=${{ secrets.VERCEL_TOKEN }}
-      - name: Publicar
-        id: deploy
-        run: |
-          url=$(npx --yes ${{ env.VERCEL_CLI }} deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }})
-          echo "url=$url" >> "$GITHUB_OUTPUT"
-      - name: Verificar que la app responde
-        env:
-          # Variable opcional del repositorio con tu dominio (ej. https://samsung-stock.vercel.app).
-          # Conviene definirla: la URL única del despliegue puede estar protegida por Vercel y responder 401.
-          URL: ${{ vars.PRODUCTION_URL || steps.deploy.outputs.url }}
-        run: |
-          # La acción "session" no necesita PIN: confirma que la función arranca y que APP_PIN está configurado.
-          for i in 1 2 3 4 5; do
-            body=$(curl -s -X POST "$URL/api/rpc" -H 'content-type: application/json' -d '{"action":"session","params":{}}' || true)
-            echo "Intento $i: $body"
-            if echo "$body" | grep -q '"authenticated"'; then
-              echo "### Producción publicada y verificada: $URL" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            sleep 6
-          done
-          echo "::error::La app no respondió bien. Revisa DATABASE_URL y APP_PIN en Vercel, o vuelve a la versión anterior con Instant Rollback."
-          exit 1

@@ -13,7 +13,7 @@ Es un proyecto personal: **no hay usuarios ni roles**. Quien sabe el PIN puede h
 | API | Una función serverless de Vercel: `api/rpc.ts` (`POST /api/rpc`) |
 | Base de datos | **Neon** (PostgreSQL serverless), con el driver `@neondatabase/serverless` |
 | Validación | zod (el servidor revisa cada dato antes de tocar la base) |
-| Publicación | Vercel, desplegado por GitHub Actions |
+| Publicación | Vercel (se publica solo en cada push); GitHub Actions corre las pruebas |
 
 ```
 samsung-stock/
@@ -41,61 +41,38 @@ Las reglas importantes siguen viviendo en la base (`db/schema.sql`): el stock se
 
 ### 1 · Crear la base en Neon
 1. Entra a <https://neon.tech>, crea una cuenta y un proyecto (`samsung-stock`). Región sugerida: **AWS São Paulo (sa-east-1)**.
-2. Las tablas las crea el pipeline automáticamente en cada despliegue a producción. Si quieres crearlas a mano antes, abre **SQL Editor**, pega todo `db/schema.sql` y presiona **Run**.
+2. Abre **SQL Editor**, pega **todo** el contenido de `db/schema.sql` y presiona **Run**.
 3. Ve a **Connect** (o *Connection Details*) y copia la **connection string**. Se ve así:
    `postgresql://usuario:clave@ep-xxxx-pooler.sa-east-1.aws.neon.tech/neondb?sslmode=require`
 
 > `schema.sql` se puede ejecutar de nuevo sin perder datos (usa `if not exists`).
 
-### 2 · Crear el proyecto en Vercel
-1. En <https://vercel.com> crea una cuenta. En tu computador, dentro de la carpeta del proyecto:
-   ```bash
-   npx vercel link
-   ```
-   Responde las preguntas (crear proyecto nuevo, *Framework:* **Other**). Se crea `.vercel/project.json` con `orgId` y `projectId` (esa carpeta no se sube a GitHub).
-2. En Vercel → tu proyecto → **Settings → Environment Variables**, agrega para **Production** y **Preview**:
+### 2 · Publicar en Vercel (se despliega solo en cada push)
+1. Sube el proyecto a GitHub (`git add .`, `git commit -m "..."`, `git push`).
+2. En <https://vercel.com> → **Add New… → Project** → importa el repositorio `samsung-stock`.
+   - *Framework Preset:* **Other**. *Root Directory:* la raíz del repo.
+   - El build (`npm run build`) y la carpeta de salida (`public`) ya están en `vercel.json`.
+3. Antes de presionar **Deploy**, abre **Environment Variables** y agrega:
 
 | Variable | Valor |
 |---|---|
-| `DATABASE_URL` | la connection string de Neon (la que dice `-pooler` sirve) |
+| `DATABASE_URL` | la connection string de Neon |
 | `APP_PIN` | tu PIN, de 4 a 12 dígitos (recomendado: 6 o más) |
 | `SESSION_SECRET` | *(opcional)* un texto largo al azar para firmar la sesión |
 
-> Sugerencia: en Neon crea una rama `preview` y usa su URL en las variables de **Preview**, así las pruebas de los pull requests no tocan tus ventas reales.
+4. **Deploy**. Desde ahora Vercel publica solo:
+   - push a `main` → **producción** (`https://tu-proyecto.vercel.app`)
+   - push a otra rama o pull request → **previsualización** con su propio enlace
 
-### 3 · Despliegue automático con GitHub Actions
-El pipeline está en `.github/workflows/pipeline.yml`. Vercel ya **no** despliega por su cuenta (`"git": { "deploymentEnabled": false }` en `vercel.json`): todo pasa por el pipeline, así nada llega a producción sin pasar las pruebas.
+### 3 · Pruebas automáticas con GitHub Actions
+`.github/workflows/pipeline.yml` corre en cada push y pull request, sin configurar nada ni agregar secretos:
+TypeScript, pruebas unitarias, build, pruebas de base de datos contra un PostgreSQL 16 temporal y la prueba en navegador. El resultado aparece en la pestaña **Actions** y como ✓ o ✗ junto a cada commit.
 
-| Evento | Qué hace |
-|---|---|
-| Push a cualquier rama | TypeScript + pruebas unitarias + build, y pruebas de base de datos y navegador contra un PostgreSQL 16 temporal |
-| Pull request a `main` | Lo anterior + **despliegue de previsualización** con su propio enlace |
-| Push a `main` | Lo anterior + **migración** de `db/schema.sql` en Neon + **despliegue a producción** + verificación de que la app responde |
-| Manual (pestaña Actions → *Run workflow*) | Igual que el push de esa rama |
+> Ojo: Vercel publica aunque una prueba falle. Antes de hacer push a `main`, revisa que el último commit tenga ✓ (o trabaja en otra rama y une a `main` cuando esté en verde).
 
-**Configurar una sola vez** en GitHub → tu repo → **Settings → Secrets and variables → Actions**:
+**Cambios en la base:** si modificas `db/schema.sql`, ejecútalo de nuevo en Neon (**SQL Editor → pegar → Run**) **antes** de hacer push a `main`. Es seguro repetirlo: no borra tablas ni datos. Haz siempre cambios que agreguen, no que borren, para que la versión anterior de la app siga funcionando.
 
-| Tipo | Nombre | Valor |
-|---|---|---|
-| Secret | `VERCEL_TOKEN` | crea uno en <https://vercel.com/account/tokens> |
-| Secret | `VERCEL_ORG_ID` | `orgId` de `.vercel/project.json` |
-| Secret | `VERCEL_PROJECT_ID` | `projectId` de `.vercel/project.json` |
-| Secret | `NEON_DATABASE_URL` | conexión **directa** de Neon (desactiva *Connection pooling* al copiarla; el host no debe decir `-pooler`) |
-| Variable | `PRODUCTION_URL` | *(recomendado)* `https://tu-proyecto.vercel.app`, para la verificación final |
-
-Opcional: en **Settings → Environments → production** puedes activar *Required reviewers* para aprobar cada paso a producción con un clic.
-
-Luego basta con:
-```bash
-git add .
-git commit -m "lo que cambiaste"
-git push
-```
-y mirar el avance en la pestaña **Actions**. Si una prueba falla, no se despliega nada.
-
-**La migración es segura de repetir:** `schema.sql` usa `if not exists` / `create or replace` y corre en una sola transacción (o se aplica completa o no se aplica). No borra tablas ni datos.
-
-**Volver atrás:** Vercel → *Deployments* → elige la versión anterior → **Instant Rollback**. (La base no se revierte; los cambios de `schema.sql` deben ser siempre compatibles hacia atrás: agregar, no borrar.)
+**Volver atrás:** Vercel → *Deployments* → elige la versión anterior → **Instant Rollback**.
 
 ### 4 · Primer uso
 1. Abre el enlace e ingresa el PIN.
@@ -104,7 +81,7 @@ y mirar el avance en la pestaña **Actions**. Si una prueba falla, no se desplie
 4. Carga los televisores: **Catálogo → + Nuevo producto**, o **Configuración → Importar catálogo desde CSV** (columnas `codigo_corto; nombre; modelo; upc; pulgadas; tecnologia; precio; stock_inicial`).
 
 ### Cambiar el PIN
-Cambia `APP_PIN` en Vercel y vuelve a desplegar (pestaña **Actions** → *Pipeline* → **Run workflow** en `main`). Todas las sesiones abiertas se cierran y hay que entrar con el PIN nuevo.
+Cambia `APP_PIN` en Vercel y vuelve a publicar (**Deployments → ⋯ → Redeploy**). Todas las sesiones abiertas se cierran y hay que entrar con el PIN nuevo.
 
 ---
 
