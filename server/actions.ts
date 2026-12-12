@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import type { Db } from './db.js';
 import type {
-  Action, AuditEntry, DayStat, Goals, ModelStat, Params, Product, ProductInput, Result, Sale, StockMovement,
+  Action, AuditEntry, DayStat, Goals, ModelStat, Params, Product, ProductInput, Result, Sale, StockMovement, TypeStat,
 } from '../src/shared/types.js';
 
 // ---------- validación ----------
@@ -42,6 +42,7 @@ export const schemas = {
     status: z.enum(['activa', 'anulada', '']).optional(),
     product: id.or(z.literal('')).optional(),
     seller: z.string().max(80).optional(),
+    saleType: z.enum(['boleta', 'f12', 'kiosco', '']).optional(),
   }),
   sale: z.object({ id }),
   movements: z.object({ from: ymd, to: ymd, product: id.or(z.literal('')).optional() }),
@@ -53,6 +54,7 @@ export const schemas = {
   registerSale: z.object({
     product: id, qty: z.number().int().min(1).max(1000), price: clp.min(1), token: id,
     seller: z.string().trim().max(80), allowNegative: z.boolean(),
+    saleType: z.enum(['boleta', 'f12', 'kiosco'], { message: 'elige Boleta, F12 o Kiosco' }),
   }),
   voidSale: z.object({ id, reason: z.string().trim().min(3, 'indica el motivo').max(300) }),
   setGoals: z.object({ daily: clp, monthly: clp }),
@@ -65,7 +67,7 @@ const PRODUCT_COLS = `id::text, short_code, name, model, upc, inches, technology
   prices_checked_at::text as prices_checked_at, active, stock, created_at, updated_at`;
 const SALE_COLS = `id::text, client_token::text, product_id::text, short_code, product_name, model, inches, technology,
   qty, unit_price::float8 as unit_price, total::float8 as total, seller_name, sold_at, sale_date::text as sale_date,
-  status, stock_override, voided_at, void_reason`;
+  status, stock_override, sale_type, voided_at, void_reason`;
 /** Columnas editables de products, en el mismo orden que productValues(). */
 const PRODUCT_FIELDS = ['short_code', 'name', 'model', 'upc', 'inches', 'technology', 'price', 'low_stock_threshold', 'needs_review',
   'review_note', 'category', 'cmr_price', 'normal_price', 'offer_until', 'falabella_url', 'seller', 'prices_checked_at'] as const;
@@ -101,19 +103,21 @@ export const actions: Omit<Impl, 'login' | 'logout' | 'session'> = {
   },
 
   async stats(db, { from, to }) {
-    const [days, models] = await Promise.all([
+    const [days, models, types] = await Promise.all([
       db.query<DayStat>(`select day::text as day, ops, units, total::float8 as total from sales_by_day($1, $2)`, [from, to]),
       db.query<ModelStat>(`select short_code, product_name, model, inches, units, total::float8 as total from sales_by_model($1, $2)`, [from, to]),
+      db.query<TypeStat>(`select sale_type, ops, units, total::float8 as total from sales_by_type($1, $2)`, [from, to]),
     ]);
-    return { days, models };
+    return { days, models, types };
   },
 
-  async sales(db, { from, to, status, product, seller }) {
+  async sales(db, { from, to, status, product, seller, saleType }) {
     const where = ['sale_date between $1 and $2'];
     const args: unknown[] = [from, to];
     if (status) { args.push(status); where.push(`status = $${args.length}`); }
     if (product) { args.push(product); where.push(`product_id = $${args.length}`); }
     if (seller) { args.push(seller); where.push(`seller_name = $${args.length}`); }
+    if (saleType) { args.push(saleType); where.push(`sale_type = $${args.length}`); }
     return db.query<Sale>(`select ${SALE_COLS} from sales where ${where.join(' and ')} order by sold_at desc limit 20000`, args);
   },
 
@@ -168,9 +172,9 @@ export const actions: Omit<Impl, 'login' | 'logout' | 'session'> = {
     return { ok: true };
   },
 
-  async registerSale(db, { product, qty, price, token, seller, allowNegative }) {
+  async registerSale(db, { product, qty, price, token, seller, allowNegative, saleType }) {
     const r = one(await db.query<{ r: Sale & { duplicate: boolean } }>(
-      `select register_sale($1, $2, $3, $4, $5, $6) as r`, [product, qty, price, token, seller, allowNegative]));
+      `select register_sale($1, $2, $3, $4, $5, $6, $7) as r`, [product, qty, price, token, seller, allowNegative, saleType]));
     return r.r;
   },
 

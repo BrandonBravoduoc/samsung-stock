@@ -4,6 +4,10 @@ export type MovementKind = 'inicial' | 'entrada' | 'salida' | 'venta' | 'anulaci
 export type ManualMovementKind = 'inicial' | 'entrada' | 'salida';
 export type SaleStatus = 'activa' | 'anulada';
 export type Category = 'tv' | 'audio';
+/** Boleta: venta por caja (descuenta stock). F12: despacho desde tienda. Kiosco: venta por internet. */
+export type SaleType = 'boleta' | 'f12' | 'kiosco';
+export const SALE_TYPES: readonly SaleType[] = ['boleta', 'f12', 'kiosco'];
+export const SALE_TYPE_LABEL: Record<SaleType, string> = { boleta: 'Boleta', f12: 'F12', kiosco: 'Kiosco' };
 
 /** Datos editables de un producto (lo que se envía al crear o editar). */
 export interface ProductInput {
@@ -58,6 +62,7 @@ export interface Sale {
   sale_date: string;
   status: SaleStatus;
   stock_override: boolean;
+  sale_type: SaleType;
   voided_at: string | null;
   void_reason: string | null;
 }
@@ -88,6 +93,7 @@ export interface AuditEntry {
 
 export interface DayStat { day: string; ops: number; units: number; total: number }
 export interface ModelStat { short_code: string; product_name: string; model: string; inches: number | null; units: number; total: number }
+export interface TypeStat { sale_type: SaleType; ops: number; units: number; total: number }
 export interface Goals { daily: number; monthly: number }
 
 /** Producto leído desde el CSV del catálogo, antes de guardarlo. */
@@ -103,9 +109,9 @@ export interface Api {
   session: { params: Record<string, never>; result: { authenticated: boolean } };
 
   core: { params: Record<string, never>; result: { products: Product[]; goals: Goals; sellers: string[] } };
-  stats: { params: { from: string; to: string }; result: { days: DayStat[]; models: ModelStat[] } };
+  stats: { params: { from: string; to: string }; result: { days: DayStat[]; models: ModelStat[]; types: TypeStat[] } };
 
-  sales: { params: { from: string; to: string; status?: SaleStatus | ''; product?: string; seller?: string }; result: Sale[] };
+  sales: { params: { from: string; to: string; status?: SaleStatus | ''; product?: string; seller?: string; saleType?: SaleType | '' }; result: Sale[] };
   sale: { params: { id: string }; result: Sale };
   movements: { params: { from: string; to: string; product?: string }; result: StockMovement[] };
   audit: { params: { from: string; to: string }; result: AuditEntry[] };
@@ -116,7 +122,7 @@ export interface Api {
   adjustStock: { params: { product: string; kind: ManualMovementKind; qty: number; note: string }; result: { ok: true } };
 
   registerSale: {
-    params: { product: string; qty: number; price: number; token: string; seller: string; allowNegative: boolean };
+    params: { product: string; qty: number; price: number; token: string; seller: string; allowNegative: boolean; saleType: SaleType };
     result: Sale & { duplicate: boolean };
   };
   voidSale: { params: { id: string; reason: string }; result: Sale };

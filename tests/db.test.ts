@@ -49,8 +49,9 @@ before(async () => {
   await admin.query(`create schema ${schema}`);
   const c = await pool.connect();
   try {
-    const r = await runMigrations(c, (await loadMigrations()).filter((m) => m.version === '001'), () => undefined);
-    assert.deepEqual(r.applied, ['001_esquema_base']);
+    // Todo menos el catálogo de Falabella (002), que se prueba más abajo.
+    const r = await runMigrations(c, (await loadMigrations()).filter((m) => m.version !== '002'), () => undefined);
+    assert.ok(r.applied.includes('001_esquema_base') && !r.applied.includes('002_catalogo_falabella'));
   } finally { c.release(); }
 });
 after(async () => {
@@ -80,23 +81,23 @@ test('Movimientos de stock manuales', async () => {
 
 test('Venta: descuenta stock, precio libre, no duplica y guarda el vendedor', async () => {
   const t = tok();
-  const s = await rpc('registerSale', { product: p1, qty: 1, price: 749990, token: t, seller: 'Brandon', allowNegative: false });
+  const s = await rpc('registerSale', { product: p1, qty: 1, price: 749990, token: t, seller: 'Brandon', allowNegative: false, saleType: 'boleta' });
   assert.equal(s.total, 749990); assert.equal(s.duplicate, false); assert.equal(s.seller_name, 'Brandon'); assert.equal(s.sale_date, today);
   assert.equal(await stockOf(p1), 3);
-  const again = await rpc('registerSale', { product: p1, qty: 1, price: 749990, token: t, seller: 'Brandon', allowNegative: false });
+  const again = await rpc('registerSale', { product: p1, qty: 1, price: 749990, token: t, seller: 'Brandon', allowNegative: false, saleType: 'boleta' });
   assert.equal(again.duplicate, true, 'doble toque no duplica');
   assert.equal(await stockOf(p1), 3);
   const core = await rpc('core', {});
   assert.equal(core.products.find((p) => p.id === p1)?.price, 799990, 'precio de catálogo no cambia');
   assert.deepEqual(core.sellers, ['Brandon']);
-  await rejects(rpc('registerSale', { product: p1, qty: 1, price: 0, token: tok(), seller: '', allowNegative: false }), 'DATO_INVALIDO');
-  await rejects(rpc('registerSale', { product: p1, qty: 0, price: 100, token: tok(), seller: '', allowNegative: false }), 'DATO_INVALIDO');
+  await rejects(rpc('registerSale', { product: p1, qty: 1, price: 0, token: tok(), seller: '', allowNegative: false, saleType: 'boleta' }), 'DATO_INVALIDO');
+  await rejects(rpc('registerSale', { product: p1, qty: 0, price: 100, token: tok(), seller: '', allowNegative: false, saleType: 'boleta' }), 'DATO_INVALIDO');
 });
 
 test('12 ventas simultáneas sobre 3 unidades: se aprueban exactamente 3', async () => {
   const id = (await rpc('createProduct', { product: { ...base, short_code: 'CONC', upc: null, inches: 50, price: 100 }, initialStock: 3 })).id;
   const results = await Promise.allSettled(Array.from({ length: 12 }, () =>
-    rpc('registerSale', { product: id, qty: 1, price: 100, token: tok(), seller: '', allowNegative: false })));
+    rpc('registerSale', { product: id, qty: 1, price: 100, token: tok(), seller: '', allowNegative: false, saleType: 'boleta' })));
   assert.equal(results.filter((r) => r.status === 'fulfilled').length, 3);
   assert.ok(results.filter((r) => r.status === 'rejected').every((r) => (r.reason as Fail).code === 'STOCK_INSUFICIENTE'));
   assert.equal(await stockOf(id), 0);
@@ -104,9 +105,9 @@ test('12 ventas simultáneas sobre 3 unidades: se aprueban exactamente 3', async
 });
 
 test('Venta sin stock: se rechaza salvo que se confirme la excepción', async () => {
-  await rejects(rpc('registerSale', { product: p1, qty: 50, price: 700000, token: tok(), seller: '', allowNegative: false }), 'STOCK_INSUFICIENTE');
+  await rejects(rpc('registerSale', { product: p1, qty: 50, price: 700000, token: tok(), seller: '', allowNegative: false, saleType: 'boleta' }), 'STOCK_INSUFICIENTE');
   const t = tok();
-  const s = await rpc('registerSale', { product: p1, qty: 50, price: 700000, token: t, seller: 'Vania', allowNegative: true });
+  const s = await rpc('registerSale', { product: p1, qty: 50, price: 700000, token: t, seller: 'Vania', allowNegative: true, saleType: 'boleta' });
   assert.equal(s.stock_override, true);
   assert.equal(await stockOf(p1), 3 - 50);
   const v = await rpc('voidSale', { id: s.id, reason: 'error de digitación' });
@@ -155,7 +156,7 @@ test('Migraciones: aplican solo las pendientes, una vez, y la 002 carga los 52 m
   const c = await pool.connect();
   try {
     const r1 = await runMigrations(c, all, () => undefined);
-    assert.deepEqual(r1.applied, all.filter((m) => m.version !== '001').map((m) => `${m.version}_${m.name}`), 'la 001 ya estaba: no se repite');
+    assert.deepEqual(r1.applied, ['002_catalogo_falabella'], 'solo aplica la que faltaba');
     await rpc('adjustStock', { product: (await rpc('core', {})).products.find((p) => p.short_code === '80758957')?.id ?? '', kind: 'inicial', qty: 4, note: '' });
     const r2 = await runMigrations(c, all, () => undefined);
     assert.equal(r2.applied.length, 0, 'segunda vez no hace nada');
@@ -197,8 +198,35 @@ test('Editar y eliminar producto conserva el historial', async () => {
   core = await rpc('core', {});
   assert.ok(!core.products.some((x) => x.id === p1), 'ya no aparece en el catálogo');
   assert.equal((await rpc('sales', { from: today, to: today, product: p1 })).length, 2, 'sus ventas siguen');
-  await rejects(rpc('registerSale', { product: p1, qty: 1, price: 1, token: tok(), seller: '', allowNegative: false }), 'PRODUCTO_NO_ENCONTRADO');
+  await rejects(rpc('registerSale', { product: p1, qty: 1, price: 1, token: tok(), seller: '', allowNegative: false, saleType: 'boleta' }), 'PRODUCTO_NO_ENCONTRADO');
   await rejects(rpc('deleteProduct', { id: p1 }), 'NO_ENCONTRADO');
   // Al eliminarlo se libera el código corto y el UPC para un producto nuevo
   await rpc('createProduct', { product: { ...base, short_code: 'TEST001', upc: '036000291452', inches: 55, price: 1 } });
+});
+
+test('Tipos de venta: solo Boleta descuenta stock; anular devuelve solo si descontó', async () => {
+  const id = (await rpc('createProduct', { product: { ...base, short_code: 'TIPOS', upc: null, inches: 50, price: 100 }, initialStock: 2 })).id;
+  const sell = (saleType: 'boleta' | 'f12' | 'kiosco', qty = 1) =>
+    rpc('registerSale', { product: id, qty, price: 100, token: tok(), seller: '', allowNegative: false, saleType });
+  const f12 = await sell('f12', 5); // más que el stock: F12 no lo revisa
+  assert.equal(f12.sale_type, 'f12'); assert.equal(f12.stock_override, false);
+  await sell('kiosco', 3);
+  assert.equal(await stockOf(id), 2, 'F12 y Kiosco no tocan el stock');
+  await sell('boleta');
+  assert.equal(await stockOf(id), 1);
+  await rejects(sell('boleta', 5), 'STOCK_INSUFICIENTE');
+  await rpc('voidSale', { id: f12.id, reason: 'prueba f12' });
+  assert.equal(await stockOf(id), 1, 'anular F12 no suma stock');
+  const st = await rpc('stats', { from: today, to: today });
+  const k = st.types.find((t) => t.sale_type === 'kiosco');
+  assert.ok(k && k.units >= 3);
+  assert.equal((await rpc('sales', { from: today, to: today, saleType: 'kiosco', product: id })).length, 1);
+  const bad = await handle(new Request('https://t/api/rpc', { method: 'POST', headers: { 'content-type': 'application/json', cookie },
+    body: JSON.stringify({ action: 'registerSale', params: { product: id, qty: 1, price: 1, token: tok(), seller: '', allowNegative: false, saleType: 'efectivo' } }) }));
+  assert.equal(bad.status, 400);
+  // La versión anterior de la función (sin tipo) sigue funcionando y registra Boleta.
+  const old = await pool.query(`select register_sale($1, 1, 100, gen_random_uuid(), '', false) as r`, [id]);
+  assert.equal(old.rows[0].r.sale_type, 'boleta');
+  assert.equal(await stockOf(id), 0);
+  await rpc('deleteProduct', { id });
 });

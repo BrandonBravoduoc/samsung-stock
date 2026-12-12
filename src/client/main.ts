@@ -3,7 +3,8 @@
    Las reglas de stock y ventas se validan en la base de datos (db/schema.sql). */
 import * as S from '../shared/lib';
 import { esc, formatCLP, formatDateTime, formatDay, parseCLP, todayChile } from '../shared/lib';
-import type { CatalogItem, DayStat, Goals, ManualMovementKind, ModelStat, Product, ProductInput, Sale, StockMovement } from '../shared/types';
+import type { CatalogItem, DayStat, Goals, ManualMovementKind, ModelStat, Product, ProductInput, Sale, SaleType, StockMovement, TypeStat } from '../shared/types';
+import { SALE_TYPE_LABEL, SALE_TYPES } from '../shared/types';
 import { rpc, setSessionExpiredHandler } from './api';
 import { cameraScan, listenHardwareScanner } from './scanner';
 import {
@@ -30,7 +31,7 @@ const isRoute = (r: string): r is RouteId => ROUTES.some((x) => x.id === r);
 
 // ---------- estado ----------
 interface SaleDraft { product: Product; token: string; prefill?: { price: number; qty: number } | null }
-interface ReportFilter { period: S.Period; date: string; product: string; model: string; seller: string; dataset: 'ventas' | 'stock'; status: 'activa' | '' }
+interface ReportFilter { period: S.Period; date: string; product: string; model: string; seller: string; dataset: 'ventas' | 'stock'; status: 'activa' | ''; saleType: SaleType | '' }
 interface UiState {
   cat?: S.ProductFilter; inv?: S.ProductFilter;
   day?: string; month?: string;
@@ -50,6 +51,7 @@ const st = {
   dirty: false,
   renderToken: 0,
   ui: {} as UiState,
+  saleType: 'boleta' as SaleType,
 };
 const byId = (id: string): Product | undefined => st.products.find((p) => p.id === id);
 const sum = <T>(arr: T[], k: (r: T) => number): number => arr.reduce((s, r) => s + (Number(k(r)) || 0), 0);
@@ -59,6 +61,11 @@ const app = (): HTMLElement => $('#app');
 const SELLER_KEY = 'ss_seller';
 const getSeller = (): string => { try { return localStorage.getItem(SELLER_KEY) ?? ''; } catch { return ''; } };
 const setSeller = (v: string): void => { try { localStorage.setItem(SELLER_KEY, v.trim()); } catch { /* modo privado */ } };
+// Último tipo de venta usado en ESTE dispositivo (Boleta por defecto).
+const TYPE_KEY = 'ss_sale_type';
+const isSaleType = (v: unknown): v is SaleType => v === 'boleta' || v === 'f12' || v === 'kiosco';
+try { const t = localStorage.getItem(TYPE_KEY); if (isSaleType(t)) st.saleType = t; } catch { /* modo privado */ }
+const setSaleType = (t: SaleType): void => { st.saleType = t; try { localStorage.setItem(TYPE_KEY, t); } catch { /* modo privado */ } };
 
 // ---------- datos ----------
 async function loadCore(): Promise<boolean> {
@@ -71,7 +78,7 @@ async function loadCore(): Promise<boolean> {
   st.signature = sig;
   return changed;
 }
-async function stats(from: string, to: string): Promise<{ days: DayStat[]; models: ModelStat[] }> {
+async function stats(from: string, to: string): Promise<{ days: DayStat[]; models: ModelStat[]; types: TypeStat[] }> {
   return rpc('stats', { from, to });
 }
 
@@ -469,15 +476,50 @@ async function vInventario(host: HTMLElement): Promise<void> {
 }
 
 // ---------- REGISTRAR VENTA ----------
+const TYPE_INFO: Record<SaleType, { hint: string }> = {
+  boleta: { hint: 'Venta por caja · descuenta stock' },
+  f12: { hint: 'Despacho desde tienda · no descuenta stock' },
+  kiosco: { hint: 'Venta por internet · no descuenta stock' },
+};
+const typeChip = (t: SaleType): string => `<span class="chip type-${t}">${SALE_TYPE_LABEL[t]}</span>`;
+/** Nombre corto para el desplegable: sin "Vision AI Smart TV", "(2026)", etc. */
+const shortName = (p: Product): string => p.name
+  .replace(/\s*Vision AI Smart TV|\s*Smart TV|\s*\+\s*Control por Voz|\s*\(\d{4}\)/gi, '').replace(/\s{2,}/g, ' ').trim() || p.model || p.short_code;
+const byShelf = (a: Product, b: Product): number =>
+  (a.category === b.category ? 0 : a.category === 'tv' ? -1 : 1) || (a.inches ?? 999) - (b.inches ?? 999) || S.normText(shortName(a)).localeCompare(S.normText(shortName(b)));
+function modelOptions(selected?: string): string {
+  const withStock = st.products.filter((p) => p.stock > 0).sort(byShelf);
+  const without = st.products.filter((p) => p.stock <= 0).sort(byShelf);
+  const opt = (p: Product): string => `<option value="${p.id}" ${p.id === selected ? 'selected' : ''}>${esc(shortName(p))} · ${p.stock > 0 ? `${p.stock} en stock` : 'sin stock'} · ${formatCLP(p.cmr_price ?? p.price)}</option>`;
+  return `<option value="">${st.products.length ? 'Elige un modelo…' : 'El catálogo está vacío'}</option>`
+    + (withStock.length ? `<optgroup label="Con stock en tienda (${withStock.length})">${withStock.map(opt).join('')}</optgroup>` : '')
+    + (without.length ? `<optgroup label="Sin stock en tienda (${without.length})">${without.map(opt).join('')}</optgroup>` : '');
+}
+function typeButtons(): string {
+  return SALE_TYPES.map((t) => `<button type="button" class="typebtn ${st.saleType === t ? 'on' : ''}" data-type="${t}" aria-pressed="${st.saleType === t}"><b>${SALE_TYPE_LABEL[t]}</b><span>${TYPE_INFO[t].hint}</span></button>`).join('');
+}
 async function vVender(host: HTMLElement, tk: number): Promise<void> {
   host.innerHTML = head('Registrar venta', '<span id="todaysum" class="muted">Cargando resumen de hoy…</span>', `<button class="btn" id="scanbtn">${ico('scan', 20)} Escanear</button>`) + `<div class="sellwrap">
-    <div class="card"><label class="f">Buscar por código corto, modelo, UPC o nombre — o escanea con lector</label>
-      <input class="inp lg" id="sq" placeholder="Ej.: 8014423" inputmode="search" autocomplete="off" autofocus><div class="results" id="sres"></div></div><div id="spanel" style="margin-top:14px"></div></div>`;
+    <div class="card stack"><div><label class="f">Tipo de venta</label><div class="typeseg" id="stype">${typeButtons()}</div></div>
+      <div><label class="f" for="smodel">Modelo</label><select class="inp" id="smodel">${modelOptions(st.sale?.product.id)}</select></div>
+      <details class="small"><summary class="muted">Buscar por código, UPC o escanear</summary>
+        <input class="inp" id="sq" placeholder="Ej.: 80758957" inputmode="search" autocomplete="off" style="margin-top:8px"><div class="results" id="sres"></div></details></div>
+    <div id="spanel" style="margin-top:14px"></div></div>`;
   $('#scanbtn').onclick = () => void cameraScan(handleScan);
+  $$<HTMLButtonElement>('#stype .typebtn').forEach((b) => {
+    b.onclick = () => {
+      setSaleType(b.dataset.type as SaleType);
+      $('#stype').innerHTML = typeButtons();
+      $$<HTMLButtonElement>('#stype .typebtn').forEach((x) => { x.onclick = b.onclick; });
+      keepDraftValues(); salePanel();
+    };
+  });
+  const sel = $<HTMLSelectElement>('#smodel');
+  sel.onchange = () => { if (sel.value) selectProduct(byId(sel.value)); else { st.sale = null; salePanel(); } };
   const q = $<HTMLInputElement>('#sq'), res = $('#sres');
   q.addEventListener('input', () => {
     const r = S.searchProducts(st.products, q.value).slice(0, 8);
-    res.innerHTML = q.value.trim() ? (r.length ? r.map((p) => `<button class="res" data-id="${p.id}"><span><b class="mono">${esc(p.short_code)}</b> · ${esc(p.model) || '—'}<div class="small muted">${esc(p.name)} · ${p.inches ?? '?'}" ${esc(p.technology)}</div></span><span>${stockBadge(p)}</span></button>`).join('') : '<div class="empty">No se encontró ningún producto</div>') : '';
+    res.innerHTML = q.value.trim() ? (r.length ? r.map((p) => `<button class="res" data-id="${p.id}"><span><b class="mono">${esc(p.short_code)}</b> · ${esc(p.model) || '—'}<div class="small muted">${esc(shortName(p))}</div></span><span>${stockBadge(p)}</span></button>`).join('') : '<div class="empty">No se encontró ningún producto</div>') : '';
     $$('.res', res).forEach((b) => { b.onclick = () => selectProduct(byId(b.dataset.id ?? '')); });
   });
   q.addEventListener('keydown', (e) => {
@@ -486,34 +528,44 @@ async function vVender(host: HTMLElement, tk: number): Promise<void> {
     if (m) selectProduct(m); else $opt('.res', res)?.click();
   });
   const current = st.sale ? byId(st.sale.product.id) : undefined;
-  if (st.sale && current) { st.sale.product = current; salePanel(); } else { st.sale = null; q.focus(); }
+  if (st.sale && current) { st.sale.product = current; salePanel(); } else st.sale = null;
   try {
     const t = todayChile(), s = await stats(t, t);
     const el = $opt('#todaysum');
     if (!stale(tk) && el) el.textContent = `Hoy: ${formatCLP(sum(s.days, (d) => d.total))} · ${sum(s.days, (d) => d.units)} TV · ${sum(s.days, (d) => d.ops)} operaciones`;
   } catch { /* el resumen es opcional */ }
 }
+/** Guarda precio y cantidad escritos antes de redibujar el panel (p. ej. al cambiar el tipo). */
+function keepDraftValues(): void {
+  const sp = $opt<HTMLInputElement>('#sp'), sq = $opt<HTMLInputElement>('#sqty');
+  if (st.sale && sp && sq) st.sale.prefill = { price: parseCLP(sp.value), qty: parseInt(sq.value, 10) || 1 };
+}
 function selectProduct(p: Product | undefined, prefill?: SaleDraft['prefill']): void {
   if (!p) return;
   st.sale = { product: p, token: S.uuid(), prefill: prefill ?? null };
   const q = $opt<HTMLInputElement>('#sq');
   if (q) { q.value = ''; $('#sres').innerHTML = ''; }
+  const sel = $opt<HTMLSelectElement>('#smodel');
+  if (sel) sel.value = p.id;
   salePanel();
 }
 function salePanel(): void {
   const sale = st.sale, p = sale ? byId(sale.product.id) : undefined, host = $opt('#spanel');
   if (!host) return;
   if (!sale || !p) { host.innerHTML = ''; return; }
-  const pf = sale.prefill, price0 = pf?.price ?? p.price, qty0 = pf?.qty ?? 1;
-  host.innerHTML = `<div class="card stack"><div class="row between"><div><span class="mono" style="font-size:1.3rem;font-weight:800;color:var(--blue)">${esc(p.short_code)}</span><div style="font-weight:700">${esc(p.name) || '(sin nombre)'}</div><div class="muted small">Modelo ${esc(p.model) || '—'} · ${p.inches ? p.inches + '"' : ''} ${esc(p.technology)}</div></div><div class="right"><div class="small muted">Stock disponible</div><div id="sstock">${stockBadge(p)}</div></div></div>
-    <div class="row"><div><div class="small muted">UPC</div><b class="mono">${esc(p.upc) || '— sin UPC'}</b></div>${p.upc && S.barcodeBits(p.upc) ? `<div style="margin-left:auto">${barcodeBlock(p)}</div>` : ''}</div>
-    ${p.stock <= 0 ? '<div class="errbox">Sin stock disponible. Si igual necesitas registrar la venta, se te pedirá confirmar la excepción.</div>' : ''}
+  const type = st.saleType, label = SALE_TYPE_LABEL[type];
+  const pf = sale.prefill, price0 = pf?.price || p.price, qty0 = pf?.qty ?? 1;
+  host.innerHTML = `<div class="card stack"><div class="row between"><div><span class="mono" style="font-size:1.3rem;font-weight:800;color:var(--blue)">${esc(p.short_code)}</span><div style="font-weight:700">${esc(p.name) || '(sin nombre)'}</div><div class="muted small">Modelo ${esc(p.model) || '—'} · ${p.inches ? p.inches + '"' : ''} ${esc(p.technology)}</div></div><div class="right"><div class="small muted">Stock en tienda</div><div id="sstock">${stockBadge(p)}</div></div></div>
+    ${p.upc ? `<div class="row"><div><div class="small muted">UPC</div><b class="mono">${esc(p.upc)}</b></div>${S.barcodeBits(p.upc) ? `<div style="margin-left:auto">${barcodeBlock(p)}</div>` : ''}</div>` : ''}
+    ${type === 'boleta'
+      ? (p.stock <= 0 ? '<div class="errbox">Sin stock en tienda. Si igual necesitas registrar la boleta, se te pedirá confirmar la excepción.</div>' : `<div class="okbox small">Boleta: al confirmar se descuenta del stock de la tienda (quedarán ${Math.max(0, p.stock - qty0)}).</div>`)
+      : `<div class="infobox small">${label}: se registra la venta y suma a las metas, pero <b>no descuenta stock</b> de la tienda.</div>`}
     ${p.price || p.cmr_price ? `<div class="row pricechips">${p.cmr_price ? `<button type="button" class="btn sm" data-price="${p.cmr_price}"><span class="cmrtag">CMR</span> ${formatCLP(p.cmr_price)}</button>` : ''}${p.price ? `<button type="button" class="btn sm" data-price="${p.price}">Internet ${formatCLP(p.price)}</button>` : ''}${p.normal_price ? `<button type="button" class="btn sm" data-price="${p.normal_price}">Normal ${formatCLP(p.normal_price)}</button>` : ''}${falabellaLink(p, 'flink small')}</div>${p.offer_until && S.priceInfo(p).expired ? `<div class="warnbox">La oferta registrada venció el ${S.formatYmd(p.offer_until)}. Revisa el precio en Falabella.</div>` : ''}` : ''}
     <div class="grid g2"><div><label class="f">Precio de venta unitario (CLP)</label><input class="inp lg" id="sp" inputmode="numeric" value="${price0 ? parseCLP(price0).toLocaleString('es-CL') : ''}" placeholder="$0" autocomplete="off"></div>
     <div><label class="f">Cantidad</label><div class="stepper"><button type="button" id="qm">−</button><input class="inp lg" id="sqty" inputmode="numeric" value="${qty0}"><button type="button" id="qp">+</button></div></div></div>
     <div><label class="f">Vendedor (opcional, se recuerda en este dispositivo)</label><input class="inp" id="sseller" list="sellers" value="${esc(getSeller())}" autocomplete="off" maxlength="80"><datalist id="sellers">${st.sellers.map((s) => `<option>${esc(s)}</option>`).join('')}</datalist></div>
     <div class="row between"><span class="muted">Total de la venta</span><span class="total" id="stotal">$0</span></div><div id="smsg"></div>
-    <button class="btn primary big" id="sgo">Confirmar venta</button><button class="btn" id="scancel">Cancelar</button></div>`;
+    <button class="btn primary big" id="sgo">Confirmar venta · ${label}</button><button class="btn" id="scancel">Cancelar</button></div>`;
   const sp = $<HTMLInputElement>('#sp'), sq = $<HTMLInputElement>('#sqty');
   const calc = (): void => { $('#stotal').textContent = formatCLP(parseCLP(sp.value) * (parseInt(sq.value, 10) || 0)); };
   sp.addEventListener('input', () => { const n = parseCLP(sp.value); sp.value = n ? n.toLocaleString('es-CL') : ''; calc(); });
@@ -537,23 +589,28 @@ async function confirmSale(allowNegative: boolean): Promise<void> {
   const btn = $<HTMLButtonElement>('#sgo');
   btn.disabled = true; btn.textContent = 'Registrando…'; st.ui.busy = true;
   try {
-    const r = await rpc('registerSale', { product: p.id, qty, price, token: sale.token, seller, allowNegative });
+    const saleType = st.saleType;
+    const r = await rpc('registerSale', { product: p.id, qty, price, token: sale.token, seller, allowNegative, saleType });
     setSeller(seller);
     st.sale = null; st.ui.busy = false;
     await loadCore();
-    $('#spanel').innerHTML = `<div class="card stack"><div class="okbox">${r.duplicate ? 'Esta venta ya estaba registrada (no se duplicó).' : '¡Venta registrada!'}</div>
-      <div class="row between"><span>${qty} × ${esc(p.short_code)} · ${esc(p.model)}</span><b>${formatCLP(r.total)}</b></div><div class="small muted">Stock restante: ${byId(p.id)?.stock ?? '—'}${r.seller_name ? ' · ' + esc(r.seller_name) : ''} · ${formatDateTime(r.sold_at)}</div>
+    const sel = $opt<HTMLSelectElement>('#smodel');
+    if (sel) sel.innerHTML = modelOptions();
+    $('#spanel').innerHTML = `<div class="card stack"><div class="okbox">${r.duplicate ? 'Esta venta ya estaba registrada (no se duplicó).' : `¡Venta ${SALE_TYPE_LABEL[r.sale_type]} registrada!`}</div>
+      <div class="row between"><span>${typeChip(r.sale_type)} ${qty} × ${esc(p.short_code)} · ${esc(p.model)}</span><b>${formatCLP(r.total)}</b></div><div class="small muted">${r.sale_type === 'boleta' ? `Stock restante en tienda: ${byId(p.id)?.stock ?? '—'}` : 'Stock de tienda sin cambios'}${r.seller_name ? ' · ' + esc(r.seller_name) : ''} · ${formatDateTime(r.sold_at)}</div>
       <button class="btn primary big" id="snew">Nueva venta</button></div>`;
     $('#snew').onclick = () => { $('#spanel').innerHTML = ''; void render(); };
     toast('Venta registrada', 'ok');
   } catch (e) {
-    st.ui.busy = false; btn.disabled = false; btn.textContent = 'Confirmar venta';
+    st.ui.busy = false; btn.disabled = false; btn.textContent = `Confirmar venta · ${SALE_TYPE_LABEL[st.saleType]}`;
     if (errCode(e) === 'STOCK_INSUFICIENTE' && !allowNegative) {
-      if (await confirmBox('Vender sin stock suficiente', `${esc(cleanErr(e))}<br><br>¿Registrar la venta de todos modos? El stock quedará negativo y la venta quedará marcada como excepción.`, 'Vender igual')) return confirmSale(true);
+      if (await confirmBox('Boleta sin stock suficiente', `${esc(cleanErr(e))}<br><br>¿Registrar la boleta de todos modos? El stock quedará negativo y la venta quedará marcada como excepción. Si el producto sale de otra forma, cambia el tipo a F12 o Kiosco.`, 'Vender igual')) return confirmSale(true);
     } else msg(cleanErr(e));
   }
 }
 function updateSaleLive(): void {
+  const sel = $opt<HTMLSelectElement>('#smodel');
+  if (sel && !st.ui.busy) sel.innerHTML = modelOptions(st.sale?.product.id);
   if (!st.sale) return;
   const p = byId(st.sale.product.id), el = $opt('#sstock');
   if (p && el) el.innerHTML = stockBadge(p);
@@ -568,7 +625,15 @@ function handleScan(code: string): void {
 // ---------- tabla de ventas (compartida) ----------
 function salesTable(rows: Sale[]): string {
   if (!rows.length) return '<div class="empty">Sin operaciones</div>';
-  return `<div class="scroll"><table class="tbl"><thead><tr><th>Fecha y hora</th><th>Producto</th><th class="right">Cant.</th><th class="right">Precio</th><th class="right">Total</th><th>Vendedor</th><th></th></tr></thead><tbody>${rows.map((r) => `<tr class="${r.status === 'anulada' ? 'void' : ''}"><td class="nowrap">${formatDateTime(r.sold_at)}</td><td><b class="mono">${esc(r.short_code)}</b> <span class="muted small">${esc(r.model || r.product_name)}</span>${r.stock_override ? ' <span class="chip bajo">Excepción stock</span>' : ''}${r.status === 'anulada' ? ` <span class="chip void">Anulada</span><div class="small muted">${esc(r.void_reason ?? '')}</div>` : ''}</td><td class="right">${r.qty}</td><td class="right nowrap">${formatCLP(r.unit_price)}</td><td class="right nowrap"><b>${formatCLP(r.total)}</b></td><td>${esc(r.seller_name) || '<span class="muted">—</span>'}</td><td class="right nowrap">${r.status === 'activa' ? `<button class="btn sm" data-fix="${r.id}">Corregir</button> <button class="btn sm danger" data-void="${r.id}">Anular</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
+  return `<div class="scroll"><table class="tbl"><thead><tr><th>Fecha y hora</th><th>Tipo</th><th>Producto</th><th class="right">Cant.</th><th class="right">Precio</th><th class="right">Total</th><th>Vendedor</th><th></th></tr></thead><tbody>${rows.map((r) => `<tr class="${r.status === 'anulada' ? 'void' : ''}"><td class="nowrap">${formatDateTime(r.sold_at)}</td><td>${typeChip(r.sale_type)}</td><td><b class="mono">${esc(r.short_code)}</b> <span class="muted small">${esc(r.model || r.product_name)}</span>${r.stock_override ? ' <span class="chip bajo">Excepción stock</span>' : ''}${r.status === 'anulada' ? ` <span class="chip void">Anulada</span><div class="small muted">${esc(r.void_reason ?? '')}</div>` : ''}</td><td class="right">${r.qty}</td><td class="right nowrap">${formatCLP(r.unit_price)}</td><td class="right nowrap"><b>${formatCLP(r.total)}</b></td><td>${esc(r.seller_name) || '<span class="muted">—</span>'}</td><td class="right nowrap">${r.status === 'activa' ? `<button class="btn sm" data-fix="${r.id}">Corregir</button> <button class="btn sm danger" data-void="${r.id}">Anular</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
+}
+/** Resumen por tipo de venta: Boleta / F12 / Kiosco. */
+function typeSummary(types: TypeStat[]): string {
+  const total = sum(types, (t) => t.total);
+  return `<div class="grid g3">${SALE_TYPES.map((t) => {
+    const x = types.find((y) => y.sale_type === t);
+    return `<div class="typecard type-${t}"><div class="row between"><b>${SALE_TYPE_LABEL[t]}</b><span class="small muted">${x ? Math.round((x.total / (total || 1)) * 100) : 0}%</span></div><div class="v">${formatCLP(x?.total ?? 0)}</div><div class="small muted">${x?.units ?? 0} TV · ${x?.ops ?? 0} operaciones${t === 'boleta' ? ' · descuenta stock' : ''}</div></div>`;
+  }).join('')}</div>`;
 }
 function bindSaleActions(host: HTMLElement): void {
   $$<HTMLButtonElement>('[data-void]', host).forEach((b) => {
@@ -587,6 +652,7 @@ function bindSaleActions(host: HTMLElement): void {
         await loadCore();
         const p = byId(sale.product_id);
         if (p) {
+          setSaleType(sale.sale_type);
           st.sale = { product: p, token: S.uuid(), prefill: { price: sale.unit_price, qty: sale.qty } };
           toast('Venta anulada. Registra la venta corregida.', 'ok');
           go('vender');
@@ -607,9 +673,10 @@ async function vDiarias(host: HTMLElement, tk: number): Promise<void> {
     <div class="card kpi"><div class="l">TV vendidos</div><div class="v">${sum(s.days, (d) => d.units)}</div></div><div class="card kpi"><div class="l">Operaciones</div><div class="v">${sum(s.days, (d) => d.ops)}</div></div>
     <div class="card kpi"><div class="l">Cumplimiento meta</div><div class="v">${pctText(g.pct)}%</div><div class="s">Faltan ${formatCLP(g.remaining)}</div></div></div>
   <div class="card" style="margin-top:14px"><h2>Meta diaria</h2><div class="row between"><span>Vendido <b>${formatCLP(g.sold)}</b></span><span>Pendiente <b>${formatCLP(g.remaining)}</b></span></div>${progressHTML(g, g.reached ? '¡Meta cumplida!' : '')}</div>
+  <div class="card" style="margin-top:14px"><h2>Por tipo de venta</h2>${typeSummary(s.types)}</div>
   <div class="grid g2" style="margin-top:14px"><div class="card"><h2>Productos más vendidos</h2>${hbars(S.rankModels(s.models, 8), (r) => r.units, (r) => r.units + ' u.')}</div>
     <div class="card"><h2>Ventas por modelo</h2>${hbars(s.models.slice(0, 8), (r) => r.total, (r) => formatCLP(r.total))}</div></div>
-  <div class="card" style="margin-top:14px"><h2>Stock actualizado de lo vendido</h2>${[...new Set(active.map((x) => x.product_id))].map(byId).filter((p): p is Product => !!p).map((p) => `<div class="row between" style="padding:5px 0"><span><b class="mono">${esc(p.short_code)}</b> <span class="muted small">${esc(p.model)}</span></span>${stockBadge(p)}</div>`).join('') || '<div class="empty">Sin ventas este día</div>'}</div>
+  <div class="card" style="margin-top:14px"><h2>Stock en tienda de lo vendido por boleta</h2>${[...new Set(active.filter((x) => x.sale_type === 'boleta').map((x) => x.product_id))].map(byId).filter((p): p is Product => !!p).map((p) => `<div class="row between" style="padding:5px 0"><span><b class="mono">${esc(p.short_code)}</b> <span class="muted small">${esc(p.model)}</span></span>${stockBadge(p)}</div>`).join('') || '<div class="empty">Sin boletas este día</div>'}</div>
   <div class="card" style="margin-top:14px"><h2>Operaciones del día</h2>${salesTable(list)}</div>`;
   $<HTMLInputElement>('#dd').onchange = (e) => { st.ui.day = (e.target as HTMLInputElement).value || todayChile(); void render(); };
   bindSaleActions(host);
@@ -627,6 +694,7 @@ async function vMensuales(host: HTMLElement, tk: number): Promise<void> {
     <div class="card kpi"><div class="l">Cumplimiento</div><div class="v">${pctText(m.pct)}%</div><div class="s">Falta ${formatCLP(m.remaining)}</div></div>
     <div class="card kpi"><div class="l">Promedio diario</div><div class="v">${formatCLP(m.avgPerCalendarDay)}</div><div class="s">${m.elapsedDays} días transcurridos · ${formatCLP(m.avgPerSellingDay)} por día con ventas</div></div></div>
   <div class="card" style="margin-top:14px"><h2>Meta mensual</h2><div class="row between"><span>Vendido <b>${formatCLP(m.total)}</b></span><span>Pendiente <b>${formatCLP(m.remaining)}</b></span></div>${progressHTML(m, m.reached ? '¡Meta cumplida!' : '')}</div>
+  <div class="card" style="margin-top:14px"><h2>Por tipo de venta</h2>${typeSummary(s.types)}</div>
   <div class="card" style="margin-top:14px"><h2>Ventas por día</h2>${barChart(seriesFor(s.days, rng.from, rng.to, today))}</div>
   <div class="grid g2" style="margin-top:14px"><div class="card"><h2>Mejores días de venta</h2>${m.best.filter((d) => d.total > 0).map((d, i) => `<div class="row between" style="padding:6px 0"><span><b>${i + 1}.</b> ${formatDay(d.day)}</span><span><b>${formatCLP(d.total)}</b> <span class="muted small">${d.units} TV</span></span></div>`).join('') || '<div class="empty">Sin ventas</div>'}</div>
     <div class="card"><h2>Modelos más vendidos</h2>${hbars(S.rankModels(s.models, 8), (r) => r.units, (r) => r.units + ' u. · ' + formatCLP(r.total))}</div></div>`;
@@ -679,7 +747,7 @@ async function vHistorial(host: HTMLElement, tk: number): Promise<void> {
 
 // ---------- REPORTES ----------
 async function vReportes(host: HTMLElement, tk: number): Promise<void> {
-  const f = (st.ui.rep ??= { period: 'mes', date: todayChile(), product: '', model: '', seller: '', dataset: 'ventas', status: 'activa' });
+  const f = (st.ui.rep ??= { period: 'mes', date: todayChile(), product: '', model: '', seller: '', dataset: 'ventas', status: 'activa', saleType: '' });
   const rng = S.periodRange(f.period, f.date);
   host.innerHTML = head('Reportes', `${formatDay(rng.from)} → ${formatDay(rng.to)}`, '<button class="btn primary" id="csv">Exportar CSV / Excel</button>') + `<div class="card"><div class="filters" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
     <div><label class="f">Datos</label><select class="inp" id="rd"><option value="ventas">Ventas</option><option value="stock" ${f.dataset === 'stock' ? 'selected' : ''}>Movimientos de stock</option></select></div>
@@ -687,7 +755,8 @@ async function vReportes(host: HTMLElement, tk: number): Promise<void> {
     <div><label class="f">Fecha de referencia</label><input class="inp" type="date" id="rf" value="${f.date}"></div>
     <div><label class="f">Producto</label><select class="inp" id="rpr"><option value="">Todos</option>${st.products.map((p) => `<option value="${p.id}" ${f.product === p.id ? 'selected' : ''}>${esc(p.short_code)} · ${esc(p.model)}</option>`).join('')}</select></div>
     <div><label class="f">Modelo</label><input class="inp" id="rm" value="${esc(f.model)}" placeholder="Contiene…"></div>
-    ${f.dataset === 'ventas' ? `<div><label class="f">Vendedor</label><select class="inp" id="rv"><option value="">Todos</option>${st.sellers.map((s) => `<option ${f.seller === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>
+    ${f.dataset === 'ventas' ? `<div><label class="f">Tipo de venta</label><select class="inp" id="rt"><option value="">Todos</option>${SALE_TYPES.map((t) => `<option value="${t}" ${f.saleType === t ? 'selected' : ''}>${SALE_TYPE_LABEL[t]}</option>`).join('')}</select></div>
+    <div><label class="f">Vendedor</label><select class="inp" id="rv"><option value="">Todos</option>${st.sellers.map((s) => `<option ${f.seller === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>
     <div><label class="f">Estado</label><select class="inp" id="rs"><option value="activa">Solo activas</option><option value="" ${f.status === '' ? 'selected' : ''}>Activas y anuladas</option></select></div>` : ''}</div></div><div class="card" style="margin-top:14px" id="rbody"><div class="empty">Cargando…</div></div>`;
   let modelTimer: ReturnType<typeof setTimeout> | undefined;
   const bind = (id: string, k: keyof ReportFilter, ev: 'change' | 'input' = 'change'): void => {
@@ -698,15 +767,16 @@ async function vReportes(host: HTMLElement, tk: number): Promise<void> {
       if (id === 'rm') { clearTimeout(modelTimer); modelTimer = setTimeout(() => void render(), 500); } else void render();
     });
   };
-  ([['rd', 'dataset'], ['rp', 'period'], ['rf', 'date'], ['rpr', 'product'], ['rv', 'seller'], ['rs', 'status']] as const).forEach(([i, k]) => bind(i, k));
+  ([['rd', 'dataset'], ['rp', 'period'], ['rf', 'date'], ['rpr', 'product'], ['rv', 'seller'], ['rs', 'status'], ['rt', 'saleType']] as const).forEach(([i, k]) => bind(i, k));
   bind('rm', 'model', 'input');
   const nm = S.normText(f.model);
   let exportCsv: () => void;
   if (f.dataset === 'ventas') {
-    let rows = await rpc('sales', { from: rng.from, to: rng.to, status: f.status, product: f.product, seller: f.seller });
+    let rows = await rpc('sales', { from: rng.from, to: rng.to, status: f.status, product: f.product, seller: f.seller, saleType: f.saleType });
     if (nm) rows = rows.filter((r) => S.normText(r.model).includes(nm));
     const cols: S.CsvCol<Sale>[] = [
-      { key: (r) => formatDateTime(r.sold_at), label: 'Fecha y hora' }, { key: 'short_code', label: 'Código corto' }, { key: 'product_name', label: 'Producto' },
+      { key: (r) => formatDateTime(r.sold_at), label: 'Fecha y hora' }, { key: (r) => SALE_TYPE_LABEL[r.sale_type], label: 'Tipo de venta' },
+      { key: 'short_code', label: 'Código corto' }, { key: 'product_name', label: 'Producto' },
       { key: 'model', label: 'Modelo' }, { key: (r) => r.inches ?? '', label: 'Pulgadas' }, { key: 'technology', label: 'Tecnología' }, { key: 'qty', label: 'Cantidad' },
       { key: 'unit_price', label: 'Precio unitario CLP' }, { key: 'total', label: 'Total CLP' }, { key: 'seller_name', label: 'Vendedor' },
       { key: 'status', label: 'Estado' }, { key: 'void_reason', label: 'Motivo anulación' },

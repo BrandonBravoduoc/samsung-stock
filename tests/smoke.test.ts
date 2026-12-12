@@ -20,7 +20,7 @@ const admin = new pg.Pool({ connectionString: url, max: 1 });
 await admin.query(`create schema ${schema}`);
 const pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema},public` });
 const migrations = await loadMigrations();
-{ const c = await pool.connect(); try { await runMigrations(c, migrations.filter((m) => m.version === '001'), () => undefined); } finally { c.release(); } }
+{ const c = await pool.connect(); try { await runMigrations(c, migrations.filter((m) => m.version !== '002'), () => undefined); } finally { c.release(); } }
 const db: Db = { query: async <T>(t: string, p: unknown[] = []) => (await pool.query(t, p)).rows as T[] };
 const handle = createHandler(() => db, () => authConfigFromEnv({ APP_PIN: '135790', DATABASE_URL: url } as NodeJS.ProcessEnv));
 
@@ -54,6 +54,16 @@ try {
   page.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
   const text = async (sel = '#view'): Promise<string> => (await page.textContent(sel)) ?? '';
   const nav = async (r: string): Promise<void> => { await page.evaluate((x) => { location.hash = x; }, r); await page.waitForTimeout(350); };
+  /** En "Registrar venta": abre la búsqueda por código y busca. */
+  const search = async (code: string): Promise<void> => {
+    if (!(await page.$eval('#sres', (el) => (el.closest('details') as HTMLDetailsElement).open))) await page.click('details summary');
+    await page.fill('#sq', code); await page.press('#sq', 'Enter'); await page.waitForSelector('#sp');
+  };
+  const pickType = async (t: string): Promise<void> => { await page.click(`#stype [data-type="${t}"]`); await page.waitForTimeout(100); };
+  const stockOf = async (code: string): Promise<number> => page.evaluate(async (c) => {
+    const r = await fetch('/api/rpc', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'core', params: {} }) });
+    return ((await r.json()) as { products: { short_code: string; stock: number }[] }).products.find((p) => p.short_code === c)?.stock ?? NaN;
+  }, code);
 
   // --- PIN ---
   await page.goto(base);
@@ -89,7 +99,7 @@ try {
   check(dlg.includes('Precio CMR') && dlg.includes('Oferta válida hasta el 15/12/2026') && dlg.includes('Vendido por Falabella'), 'ficha muestra precios, vigencia y vendedor');
   check((await page.getAttribute('dialog[open] a[href*="falabella.com"]', 'href')) === 'https://www.falabella.com/falabella-cl/product/80758963', 'ficha con enlace directo al modelo');
   await page.click('dialog[open] [data-close]'); await page.fill('#cat-q', '');
-  await nav('vender'); await page.fill('#sq', '80758963'); await page.press('#sq', 'Enter'); await page.waitForSelector('#sp');
+  await nav('vender'); await search('80758963');
   check((await page.inputValue('#sp')) === '869.990', 'la venta parte con el precio internet');
   await page.click('[data-price="849990"]');
   check((await page.inputValue('#sp')) === '849.990', 'un toque cambia al precio CMR');
@@ -112,31 +122,53 @@ try {
   check((await page.textContent('#toasts')) ?.includes('código corto') ?? false, 'código corto duplicado muestra aviso claro');
   await page.click('dialog[open] [data-close]');
 
-  // --- vender ---
-  await nav('vender'); await page.fill('#sq', '0036000291452'); await page.press('#sq', 'Enter'); await page.waitForSelector('#sp');
-  check((await text('#spanel')).includes('TEST001'), 'buscar por EAN-13 equivalente encuentra el UPC-A');
+  // --- vender: Boleta eligiendo el modelo en el desplegable ---
+  await nav('vender');
+  check((await page.getAttribute('#stype [data-type="boleta"]', 'aria-pressed')) === 'true', 'Boleta viene elegida por defecto');
+  const groups = await page.$$eval('#smodel optgroup', (gs) => gs.map((g) => (g as HTMLOptGroupElement).label));
+  check(groups[0]?.startsWith('Con stock en tienda') === true && groups[1]?.startsWith('Sin stock en tienda') === true, `desplegable separa con y sin stock (${groups.join(' / ')})`);
+  const t1 = await page.$eval('#smodel', (sel) => [...(sel as HTMLSelectElement).options].find((o) => o.textContent?.includes('3 en stock'))?.value ?? '');
+  check(!!t1, 'el desplegable muestra las unidades en stock');
+  await page.selectOption('#smodel', t1); await page.waitForSelector('#sp');
+  check((await text('#spanel')).includes('TEST001'), 'elegir en el desplegable selecciona el modelo');
   check(!!(await page.$('#spanel .bc svg')), 'muestra el código de barras');
   await page.fill('#sp', '749990'); await page.fill('#sqty', '2'); await page.fill('#sseller', 'Brandon');
+  check((await page.textContent('#sgo'))?.includes('Boleta') === true, 'el botón dice el tipo de venta');
   await page.click('#sgo'); await page.waitForSelector('.okbox');
   check((await text('#spanel')).includes('1.499.980'), 'total 2 × 749.990 = $1.499.980');
-  check((await text('#spanel')).includes('Stock restante: 1'), 'stock descontado 3 → 1');
+  check((await text('#spanel')).includes('Stock restante en tienda: 1'), 'Boleta descuenta stock 3 → 1');
   check((await page.evaluate(() => localStorage.getItem('ss_seller'))) === 'Brandon', 'recuerda el vendedor en el dispositivo');
 
-  // --- venta sin stock pide confirmación ---
-  await page.click('#snew'); await page.waitForSelector('#sq');
-  await page.fill('#sq', 'TEST002'); await page.press('#sq', 'Enter'); await page.waitForSelector('#sp');
+  // --- F12 y Kiosco no descuentan stock ---
+  await page.click('#snew'); await page.waitForSelector('#smodel');
+  await pickType('f12'); await search('0036000291452');
+  check((await text('#spanel')).includes('no descuenta stock'), 'F12 avisa que no descuenta stock');
+  await page.fill('#sp', '749990'); await page.click('#sgo'); await page.waitForSelector('.okbox');
+  check((await text('#spanel')).includes('Stock de tienda sin cambios') && (await stockOf('TEST001')) === 1, 'F12 registrada y el stock sigue en 1');
+  check((await page.evaluate(() => localStorage.getItem('ss_sale_type'))) === 'f12', 'recuerda el último tipo usado');
+  await page.click('#snew'); await page.waitForSelector('#smodel');
+  await pickType('kiosco'); await search('TEST002');
+  await page.fill('#sp', '1400000'); await page.click('#sgo'); await page.waitForSelector('.okbox');
+  check(!(await page.$('dialog[open]')) && (await stockOf('TEST002')) === 0, 'Kiosco sin stock se registra sin pedir excepción y no mueve stock');
+
+  // --- Boleta sin stock pide confirmación ---
+  await page.click('#snew'); await page.waitForSelector('#smodel');
+  await pickType('boleta'); await search('TEST002');
   await page.fill('#sp', '1400000'); await page.click('#sgo'); await page.waitForSelector('dialog[open]');
-  check((await text('dialog[open]')).includes('stock disponible 0'), 'sin stock: pide confirmar la excepción');
+  check((await text('dialog[open]')).includes('stock disponible 0'), 'Boleta sin stock: pide confirmar la excepción');
   await page.click('dialog[open] #ok'); await page.waitForSelector('.okbox');
-  check(true, 'venta con excepción registrada');
+  check((await stockOf('TEST002')) === -1, 'Boleta con excepción deja el stock en -1');
 
   // --- diarias, anular ---
   await nav('diarias');
-  check((await text()).includes('2.899.980'), 'ventas diarias suman 1.499.980 + 1.400.000');
+  check((await text()).includes('5.049.970'), 'ventas diarias suman los tres tipos: 1.499.980 + 749.990 + 1.400.000 + 1.400.000');
+  const types = await text('.typecard.type-boleta') + '|' + await text('.typecard.type-f12') + '|' + await text('.typecard.type-kiosco');
+  check(types.includes('2.899.980') && types.includes('749.990') && types.includes('1.400.000'), 'resumen por tipo: Boleta, F12 y Kiosco');
   check((await text()).includes('Excepción stock') && (await text()).includes('Brandon'), 'tabla muestra excepción y vendedor');
+  check((await page.$$('#view .tbl .chip.type-f12')).length === 1 && (await page.$$('#view .tbl .chip.type-kiosco')).length === 1, 'tabla muestra el tipo de cada venta');
   await page.click('[data-void]'); await page.waitForSelector('#pv'); await page.fill('#pv', 'prueba de anulación'); await page.click('dialog[open] #ok');
   await page.waitForTimeout(800);
-  check((await text()).includes('Anulada'), 'venta anulada');
+  check((await text()).includes('Anulada') && (await stockOf('TEST002')) === 0, 'anular la boleta devuelve el stock (-1 → 0)');
 
   // --- metas ---
   await nav('metas'); await page.fill('[name=d]', '2000000'); await page.fill('[name=m]', '30000000'); await page.click('#gf button'); await page.waitForTimeout(700);
@@ -151,7 +183,9 @@ try {
   await page.click('[data-t=audit]'); await page.waitForTimeout(500);
   check((await text('#hbody')).includes('venta anulada'), 'auditoría');
   await nav('reportes'); await page.waitForTimeout(500);
-  check((await text('#rbody')).includes('Detalle (2)') || (await text('#rbody')).includes('Detalle (1)'), 'reporte de ventas');
+  check(/Detalle \(\d+\)/.test(await text('#rbody')), 'reporte de ventas');
+  await page.selectOption('#rt', 'f12'); await page.waitForTimeout(600);
+  check((await text('#rbody')).includes('Detalle (1)'), 'reporte filtra por tipo de venta');
   const dl = page.waitForEvent('download'); await page.click('#csv'); const file = await dl;
   check(file.suggestedFilename().endsWith('.csv'), 'exporta CSV');
 

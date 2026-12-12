@@ -30,7 +30,8 @@ samsung-stock/
 ├── public/               ← index.html, styles.css (app.js se genera al compilar)
 ├── db/migrations/        ← cambios de la base, numerados (se aplican solos al publicar)
 │   ├── 001_esquema_base.sql        tablas y funciones de venta/stock
-│   └── 002_catalogo_falabella.sql  52 modelos Samsung de Falabella con precios y enlaces
+│   ├── 002_catalogo_falabella.sql  52 modelos Samsung de Falabella con precios y enlaces
+│   └── 003_tipo_de_venta.sql       Boleta / F12 / Kiosco (solo Boleta descuenta stock)
 ├── server/migrate.ts     ← aplica las migraciones pendientes
 ├── scripts/              ← servidor local, migrar y crear migraciones
 └── tests/                ← pruebas
@@ -117,6 +118,20 @@ Cambia `APP_PIN` en Vercel y vuelve a publicar (**Deployments → ⋯ → Redepl
 
 ---
 
+## Registrar una venta
+1. Elige el **tipo de venta** (el dispositivo recuerda el último usado):
+
+| Tipo | Qué es | Stock de la tienda |
+|---|---|---|
+| **Boleta** | Venta directa por caja | **Se descuenta.** Si no hay unidades, pide confirmar la excepción |
+| **F12** | Despacho desde la tienda | No cambia |
+| **Kiosco** | Venta por internet / página | No cambia |
+
+2. Elige el **modelo** en el desplegable: arriba los que tienen stock en tienda (con cuántas unidades y su precio) y abajo los sin stock. También puedes buscar por código o UPC, o escanear.
+3. Precio (botones CMR / Internet / Normal), cantidad y **Confirmar**.
+
+Las tres suman a las ventas del día, del mes y a las metas; en **Ventas diarias** y **mensuales** se ve el desglose por tipo, y en **Reportes** se puede filtrar y exportar por tipo. Al **anular** una venta solo se devuelve stock si era Boleta. Las ventas registradas antes de este cambio quedaron como Boleta.
+
 ## Cómo funciona el acceso con PIN
 - El PIN **no** está en el código del navegador: solo lo conoce el servidor (variable `APP_PIN`).
 - Al acertar, el servidor entrega una cookie `HttpOnly` firmada que dura **30 días** en ese dispositivo. **Cerrar sesión** la borra.
@@ -145,11 +160,11 @@ npm run typecheck           # TypeScript estricto, sin errores
 npm test                    # lógica + PIN/sesión + API (sin base de datos): 23 pruebas
 
 # Con una base de pruebas (PostgreSQL local o una rama de Neon, conexión SIN "-pooler"):
-TEST_DATABASE_URL=postgresql://... npm run test:db        # API + reglas SQL: 10 grupos
-TEST_DATABASE_URL=postgresql://... npm run test:browser   # Chromium real: 45 verificaciones
+TEST_DATABASE_URL=postgresql://... npm run test:db        # API + reglas SQL: 11 grupos
+TEST_DATABASE_URL=postgresql://... npm run test:browser   # Chromium real: 56 verificaciones
 ```
 
 Las pruebas de base crean un esquema temporal, aplican las migraciones ahí y lo borran al final; no tocan tus datos.
 
-**Qué se probó:** PIN correcto e incorrecto, bloqueo tras 5 intentos, cookie firmada y vencida, validación de datos, stock (inicial, entradas, salidas), venta con precio libre sin alterar el catálogo, venta duplicada (mismo token), 12 ventas simultáneas sobre 3 unidades (se aprueban exactamente 3), venta sin stock con confirmación, anulación con devolución de stock, metas, historial, reportes CSV y todas las pantallas en el navegador.
+**Qué se probó:** PIN correcto e incorrecto, bloqueo tras 5 intentos, cookie firmada y vencida, validación de datos, stock (inicial, entradas, salidas), venta con precio libre sin alterar el catálogo, tipos de venta (solo Boleta descuenta stock; F12 y Kiosco no), venta duplicada (mismo token), 12 ventas simultáneas sobre 3 unidades (se aprueban exactamente 3), venta sin stock con confirmación, anulación con devolución de stock, metas, historial, reportes CSV y todas las pantallas en el navegador.
 **Probado contra PostgreSQL 16 local, todavía no contra tu proyecto real de Neon.** Después de publicar, haz una venta de prueba y anúlala.

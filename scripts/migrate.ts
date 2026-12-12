@@ -22,8 +22,10 @@ if (!url) {
 }
 
 const migrations = await loadMigrations();
-// La URL de Neon ya trae sslmode=require, así que la conexión va cifrada.
-const client = new pg.Client({ connectionString: url });
+// La URL de Neon trae sslmode=require. El driver "pg" ya lo trata como verify-full (cifrado y
+// certificado verificado), pero avisa que cambiará; lo dejamos explícito para mantener esa seguridad.
+const connectionString = url.replace(/([?&])sslmode=(require|prefer|verify-ca)\b/, '$1sslmode=verify-full');
+const client = new pg.Client({ connectionString });
 try {
   await client.connect();
   console.log(`Migraciones (${env}): ${migrations.length} en el proyecto.`);

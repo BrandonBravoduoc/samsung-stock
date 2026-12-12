@@ -170,3 +170,19 @@ video.cam{width:100%;border-radius:14px;background:#000;aspect-ratio:4/3;object-
 .tbl .flink{display:inline-block;padding:2px 0}
 .pricechips{flex-wrap:wrap;gap:6px}
 .pcard .meta{align-items:center}
+/* Tipo de venta */
+.typeseg{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.typebtn{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;padding:10px 12px;border:2px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);cursor:pointer;font:inherit;min-height:64px}
+.typebtn b{font-size:1.05rem}
+.typebtn span{font-size:.74rem;color:var(--muted);line-height:1.2}
+.typebtn:hover{border-color:var(--blue2)}
+.typebtn.on{border-color:var(--blue);background:var(--blue-soft)}
+.typebtn.on b{color:var(--blue)}
+@media (max-width:480px){.typebtn{padding:8px}.typebtn span{font-size:.68rem}}
+.chip.type-boleta{background:var(--blue-soft);color:var(--blue)}
+.chip.type-f12{background:var(--warn-soft);color:var(--warn)}
+.chip.type-kiosco{background:var(--ok-soft);color:var(--ok)}
+.typecard{border:1px solid var(--line);border-radius:12px;padding:12px}
+.typecard .v{font-size:1.3rem;font-weight:800;margin:4px 0}
+.infobox{background:var(--blue-soft);color:var(--blue);padding:10px 14px;border-radius:12px;font-weight:600}
+details summary{cursor:pointer}
