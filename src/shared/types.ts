@@ -120,6 +120,8 @@ export interface Api {
   updateProduct: { params: { id: string; product: ProductInput }; result: { ok: true } };
   deleteProduct: { params: { id: string }; result: { ok: true } };
   adjustStock: { params: { product: string; kind: ManualMovementKind; qty: number; note: string }; result: { ok: true } };
+  /** Guarda varios cambios de stock (pantalla Stock). expected = stock que se veía al editar. */
+  setStocks: { params: { items: { product: string; expected: number; target: number }[]; note: string }; result: { changed: number } };
 
   registerSale: {
     params: { product: string; qty: number; price: number; token: string; seller: string; allowNegative: boolean; saleType: SaleType };

@@ -75,7 +75,7 @@ try {
   check(true, 'PIN correcto entra a la app');
 
   // --- todas las pantallas ---
-  for (const r of ['inicio', 'inventario', 'vender', 'catalogo', 'diarias', 'mensuales', 'metas', 'historial', 'reportes', 'config']) {
+  for (const r of ['inicio', 'stock', 'vender', 'diarias', 'mensuales', 'metas', 'historial', 'reportes', 'config']) {
     await nav(r);
     const h = await page.textContent('#view h1'), bad = await page.$('#view > .errbox');
     check(!!h && !bad, `pantalla ${r}: "${h}"${bad ? ' CON ERROR: ' + (await bad.textContent()) : ''}`);
@@ -85,35 +85,55 @@ try {
   // --- catálogo de Falabella: precios CMR/internet/normal y enlace directo ---
   { const c = await pool.connect(); try { await runMigrations(c, migrations, () => undefined); } finally { c.release(); } }
   await page.reload(); await page.waitForSelector('#view h1');
-  await nav('catalogo');
-  check((await text()).includes('42 televisores · 10 de audio'), 'catálogo cuenta TV y audio');
-  check((await page.$$eval('.group h2 em', (els) => els.map((e) => e.textContent))).includes('Audio'), 'el audio va en su propio grupo');
-  const link = await page.getAttribute('.pcard[data-id] ~ a.flink', 'href');
+  await nav('stock');
+  check((await text()).includes('42 televisores · 10 de audio'), 'Stock cuenta TV y audio');
+  check((await page.$$eval('.s-gh span:first-child', (els) => els.map((e) => e.textContent))).includes('Audio'), 'el audio va en su propio grupo');
+  check((await page.$$('#slist .s-card')).length === 52, 'una tarjeta por modelo');
+  const link = await page.getAttribute('.s-card .s-pr a', 'href');
   check(!!link && link.startsWith('https://www.falabella.com/falabella-cl/product/'), `tarjeta con enlace a Falabella (${link})`);
-  check((await page.getAttribute('.pcard[data-id] ~ a.flink', 'target')) === '_blank', 'el enlace abre en otra pestaña');
-  await page.fill('#cat-q', '80758963'); await page.waitForTimeout(200);
-  const card = await text('#catlist');
-  check(card.includes('CMR') && card.includes('849.990') && card.includes('869.990') && card.includes('1.599.990'), 'tarjeta muestra precio CMR, internet y normal');
-  await page.click('.pcard'); await page.waitForSelector('dialog[open]');
+  check((await page.getAttribute('.s-card .s-pr a', 'target')) === '_blank', 'el enlace abre en otra pestaña');
+  check((await page.$$('#slist .s-pr a')).length === 52, 'cada modelo con enlace a Falabella');
+  await page.fill('#sqs', '80758963'); await page.waitForTimeout(200);
+  const card = await text('#slist');
+  check((await page.$$('#slist .s-card')).length === 1 && card.includes('CMR') && card.includes('849.990') && card.includes('869.990') && card.includes('1.599.990'), 'buscar por código; tarjeta con precio CMR, internet y normal');
+  await page.click('.s-card [data-a="ficha"]'); await page.waitForSelector('dialog[open]');
   const dlg = await text('dialog[open]');
   check(dlg.includes('Precio CMR') && dlg.includes('Oferta válida hasta el 15/12/2026') && dlg.includes('Vendido por Falabella'), 'ficha muestra precios, vigencia y vendedor');
   check((await page.getAttribute('dialog[open] a[href*="falabella.com"]', 'href')) === 'https://www.falabella.com/falabella-cl/product/80758963', 'ficha con enlace directo al modelo');
-  await page.click('dialog[open] [data-close]'); await page.fill('#cat-q', '');
+  await page.click('dialog[open] [data-close]'); await page.fill('#sqs', '');
+  await page.click('.s-chip[data-f="audio"]'); await page.waitForTimeout(150);
+  check((await page.$$('#slist .s-card')).length === 10, 'filtro Audio');
+  await page.click('.s-chip[data-f="todos"]');
+
+  // --- cambiar stock con − / + y guardar ---
+  await page.fill('#sqs', '80758963'); await page.waitForTimeout(150);
+  await page.click('.s-card [data-a="inc"]'); await page.click('.s-card [data-a="inc"]'); await page.click('.s-card [data-a="inc"]'); await page.click('.s-card [data-a="dec"]');
+  check((await page.inputValue('.s-card [data-a="set"]')) === '2' && (await text('.s-card')).includes('antes 0'), 'el contador cambia el número y muestra el valor anterior');
+  check((await page.isVisible('#ssave')) && (await text('#spend')) === '1 cambio sin guardar', 'aparece la barra para guardar');
+  await page.fill('#sqs', '80579297'); await page.waitForTimeout(150);
+  await page.fill('.s-card [data-a="set"]', '5'); await page.press('.s-card [data-a="set"]', 'Tab');
+  check((await text('#spend')) === '2 cambios sin guardar', 'escribir el número también cuenta como cambio');
+  await page.fill('#snote', 'Conteo de prueba'); await page.click('#ssv'); await page.waitForTimeout(800);
+  check(!(await page.isVisible('#ssave')) && (await stockOf('80758963')) === 2 && (await stockOf('80579297')) === 5, 'guardar aplica los dos cambios en la base');
+  // otro dispositivo cambia el mismo modelo mientras este edita: no se pisa
+  await page.click('.s-card [data-a="inc"]');
+  await pool.query(`select set_stocks(jsonb_build_array(jsonb_build_object('product', (select id from products where short_code = '80579297'), 'expected', 5, 'target', 9)), 'otro teléfono')`);
+  await page.click('#ssv'); await page.waitForTimeout(800);
+  check(((await page.textContent('#toasts')) ?? '').includes('cambió en otro dispositivo') && (await stockOf('80579297')) === 9, 'si otro teléfono cambió el modelo, avisa y no lo pisa');
+  await page.click('#sdis'); await page.fill('#sqs', '');
   await nav('vender'); await search('80758963');
   check((await page.inputValue('#sp')) === '869.990', 'la venta parte con el precio internet');
   await page.click('[data-price="849990"]');
   check((await page.inputValue('#sp')) === '849.990', 'un toque cambia al precio CMR');
   await page.click('#scancel');
-  await nav('inventario');
-  check((await page.$$('#invlist a.flink')).length === 52, 'inventario con enlace a Falabella en cada modelo');
 
   // --- crear producto desde la UI ---
-  await nav('catalogo'); await page.click('#np'); await page.waitForSelector('#pf');
+  await nav('stock'); await page.click('#np'); await page.waitForSelector('#pf');
   await page.fill('[name=short_code]', 'TEST001'); await page.fill('[name=upc]', '036000291452'); await page.fill('[name=name]', 'TV de prueba 55 QLED');
   await page.fill('[name=model]', 'QN55TEST'); await page.fill('[name=technology]', 'QLED'); await page.fill('[name=inches]', '55');
   await page.fill('[name=price]', '799990'); await page.fill('[name=stock0]', '3');
   await page.click('#pf button[type=submit]'); await page.waitForTimeout(700);
-  check((await text()).includes('TEST001') && (await text()).includes('55"'), 'producto creado y agrupado por pulgadas');
+  check((await text()).includes('TV de prueba 55 QLED') && (await text()).includes('55 pulgadas'), 'producto creado y agrupado por pulgadas');
   await page.click('#np'); await page.waitForSelector('#pf');
   await page.fill('[name=short_code]', 'TEST002'); await page.fill('[name=model]', 'QN65TEST'); await page.fill('[name=inches]', '65');
   await page.click('#pf button[type=submit]'); await page.waitForTimeout(700);
@@ -176,8 +196,10 @@ try {
   check((await text()).includes('Meta diaria $2.000.000'), 'meta diaria guardada');
 
   // --- inventario, historial, reportes ---
-  await nav('inventario');
-  check((await text()).includes('Sin stock') || (await text()).includes('Stock bajo'), 'inventario muestra alertas');
+  await nav('stock');
+  check((await text('#ssum')).includes('sin stock') && (await page.$$('.s-tag.st.no')).length > 0, 'Stock muestra alertas de sin stock');
+  await page.evaluate(() => { location.hash = 'inventario'; }); await page.waitForTimeout(300);
+  check((await page.$('#slist')) !== null, 'la dirección antigua #inventario abre Stock');
   await nav('historial'); await page.click('[data-t=stock]'); await page.waitForTimeout(500);
   check((await text('#hbody')).includes('Stock inicial') && (await text('#hbody')).includes('Anulación de venta'), 'historial de movimientos');
   await page.click('[data-t=audit]'); await page.waitForTimeout(500);

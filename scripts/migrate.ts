@@ -32,7 +32,10 @@ try {
   const r = await runMigrations(client, migrations);
   console.log(r.applied.length ? `Listo: ${r.applied.length} aplicada(s).` : 'La base ya estaba al día.');
 } catch (e) {
-  console.error(`\n✗ ${(e as Error).message}\nNo se aplicó esa migración; la base quedó como estaba antes de ella.`);
+  const msg = (e as Error).message;
+  console.error(msg.startsWith('Falló la migración')
+    ? `\n✗ ${msg}\nNo se aplicó esa migración; la base quedó como estaba antes de ella.`
+    : `\n✗ No se pudo conectar a la base (${msg}). Revisa DATABASE_URL. No se aplicó ninguna migración.`);
   process.exitCode = 1;
 } finally {
   await client.end().catch(() => undefined);

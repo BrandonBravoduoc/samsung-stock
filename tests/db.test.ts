@@ -230,3 +230,20 @@ test('Tipos de venta: solo Boleta descuenta stock; anular devuelve solo si desco
   assert.equal(await stockOf(id), 0);
   await rpc('deleteProduct', { id });
 });
+
+test('Pantalla Stock: guardar varios cambios, todo o nada y sin pisar otro dispositivo', async () => {
+  const a = (await rpc('createProduct', { product: { ...base, short_code: 'SA', upc: null, inches: 50, price: 1 } })).id;
+  const b = (await rpc('createProduct', { product: { ...base, short_code: 'SB', upc: null, inches: 50, price: 1 }, initialStock: 4 })).id;
+  const r = await rpc('setStocks', { items: [{ product: a, expected: 0, target: 3 }, { product: b, expected: 4, target: 1 }], note: 'conteo' });
+  assert.equal(r.changed, 2);
+  assert.equal(await stockOf(a), 3); assert.equal(await stockOf(b), 1);
+  const mv = await rpc('movements', { from: today, to: today, product: a });
+  assert.equal(mv[0]?.kind, 'inicial', 'el primer stock de un modelo queda como stock inicial');
+  assert.equal((await rpc('setStocks', { items: [{ product: a, expected: 3, target: 5 }], note: '' })).changed, 1);
+  assert.equal((await rpc('movements', { from: today, to: today, product: a }))[0]?.kind, 'entrada');
+  await rejects(rpc('setStocks', { items: [{ product: a, expected: 5, target: 0 }, { product: b, expected: 99, target: 2 }], note: '' }), 'CAMBIO_CONCURRENTE');
+  assert.equal(await stockOf(a), 5, 'si uno falla, no se guarda ninguno');
+  await rejects(rpc('setStocks', { items: [{ product: a, expected: 5, target: -1 }], note: '' }), 'DATO_INVALIDO');
+  await rejects(rpc('setStocks', { items: [], note: '' }), 'DATO_INVALIDO');
+  await rpc('deleteProduct', { id: a }); await rpc('deleteProduct', { id: b });
+});

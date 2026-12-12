@@ -13,14 +13,13 @@ import {
 } from './ui';
 
 // ---------- rutas ----------
-type RouteId = 'inicio' | 'inventario' | 'vender' | 'catalogo' | 'diarias' | 'mensuales' | 'metas' | 'historial' | 'reportes' | 'config';
+type RouteId = 'inicio' | 'stock' | 'vender' | 'diarias' | 'mensuales' | 'metas' | 'historial' | 'reportes' | 'config';
 interface Route { id: RouteId; label: string; short?: string; icon: IconName; mobile?: boolean; sell?: boolean }
 const ROUTES: Route[] = [
   { id: 'inicio', label: 'Inicio', icon: 'home', mobile: true },
-  { id: 'inventario', label: 'Inventario', icon: 'box', mobile: true },
+  { id: 'stock', label: 'Stock y modelos', short: 'Stock', icon: 'box', mobile: true },
   { id: 'vender', label: 'Registrar venta', short: 'Vender', icon: 'cart', mobile: true, sell: true },
-  { id: 'catalogo', label: 'Catálogo TV y audio', short: 'Catálogo', icon: 'tv', mobile: true },
-  { id: 'diarias', label: 'Ventas diarias', icon: 'day' },
+  { id: 'diarias', label: 'Ventas diarias', short: 'Ventas', icon: 'day', mobile: true },
   { id: 'mensuales', label: 'Ventas mensuales', icon: 'month' },
   { id: 'metas', label: 'Metas', icon: 'goal' },
   { id: 'historial', label: 'Historial', icon: 'hist' },
@@ -28,6 +27,8 @@ const ROUTES: Route[] = [
   { id: 'config', label: 'Configuración', icon: 'cog' },
 ];
 const isRoute = (r: string): r is RouteId => ROUTES.some((x) => x.id === r);
+/** Direcciones antiguas (#inventario, #catalogo) llevan a la nueva pantalla Stock. */
+const routeFromHash = (h: string): RouteId | null => (h === 'inventario' || h === 'catalogo' ? 'stock' : isRoute(h) ? h : null);
 
 // ---------- estado ----------
 interface SaleDraft { product: Product; token: string; prefill?: { price: number; qty: number } | null }
@@ -37,6 +38,7 @@ interface UiState {
   day?: string; month?: string;
   htab?: 'ventas' | 'stock' | 'audit'; hfrom?: string; hto?: string;
   rep?: ReportFilter; busy?: boolean;
+  sf?: StockFilter; sq?: string;
 }
 const st = {
   authed: false,
@@ -52,6 +54,8 @@ const st = {
   renderToken: 0,
   ui: {} as UiState,
   saleType: 'boleta' as SaleType,
+  /** Cambios de stock hechos con − / + que aún no se guardan (id -> stock nuevo). */
+  pending: new Map<string, number>(),
 };
 const byId = (id: string): Product | undefined => st.products.find((p) => p.id === id);
 const sum = <T>(arr: T[], k: (r: T) => number): number => arr.reduce((s, r) => s + (Number(k(r)) || 0), 0);
@@ -91,6 +95,7 @@ async function boot(): Promise<void> {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void refresh(); });
   setInterval(() => { tick(); if (document.visibilityState === 'visible') void refresh(); }, 15_000);
   listenHardwareScanner(() => st.authed, handleScan);
+  window.addEventListener('beforeunload', (e) => { if (st.pending.size) e.preventDefault(); });
   try {
     const s = await rpc('session');
     if (s.authenticated) await enter(); else pinScreen();
@@ -140,8 +145,7 @@ async function enter(): Promise<void> {
   try {
     await loadCore();
     st.authed = true;
-    const h = (location.hash || '#inicio').slice(1);
-    st.route = isRoute(h) ? h : 'inicio';
+    st.route = routeFromHash((location.hash || '#inicio').slice(1)) ?? 'inicio';
     shell();
     await render();
   } catch (e) {
@@ -171,8 +175,8 @@ function shell(): void {
   if (!hashBound) {
     hashBound = true;
     window.addEventListener('hashchange', () => {
-      const r = (location.hash || '#inicio').slice(1);
-      if (st.authed && r !== st.route && isRoute(r)) { st.route = r; void render(); }
+      const r = routeFromHash((location.hash || '#inicio').slice(1));
+      if (st.authed && r && r !== st.route) { st.route = r; void render(); }
       $$<HTMLDialogElement>('dialog[open]').forEach((d) => d.close());
     });
   }
@@ -212,7 +216,11 @@ async function refresh(): Promise<void> {
     if (!changed) return;
     if (st.route === 'vender') { updateSaleLive(); return; }
     if ($opt('dialog[open]') || st.ui.busy) { st.dirty = true; return; }
-    if (['inicio', 'inventario', 'catalogo', 'diarias', 'mensuales', 'metas'].includes(st.route)) void render();
+    if (st.route === 'stock') { // sin volver arriba ni perder lo que se está escribiendo
+      if (!$opt('#slist')?.contains(document.activeElement)) drawStockList();
+      return;
+    }
+    if (['inicio', 'diarias', 'mensuales', 'metas'].includes(st.route)) void render();
   } catch (e) {
     if (errCode(e) !== 'SIN_SESION') setLive(false);
   } finally { refreshing = false; }
@@ -251,34 +259,13 @@ async function vInicio(host: HTMLElement, tk: number): Promise<void> {
       <div class="row between small"><span class="muted">Falta para la meta</span><b>${formatCLP(mS.remaining)}</b></div></div>
     <div class="card"><h2>Más vendidos hoy</h2>${hbars(S.rankModels(td.models, 5), (r) => r.units, (r) => r.units + ' u.')}</div>
     <div class="card"><h2>Productos sin stock o con stock bajo</h2>${sin.length + bajo.length
-      ? sin.concat(bajo).slice(0, 8).map((p) => `<div class="row between" style="padding:6px 0"><span><b class="mono">${esc(p.short_code)}</b> <span class="muted small">${esc(p.model)} · ${p.inches ?? '?'}"</span></span>${stockBadge(p)}</div>`).join('') + (sin.length + bajo.length > 8 ? '<a class="small" href="#inventario">Ver todos en Inventario →</a>' : '')
+      ? sin.concat(bajo).slice(0, 8).map((p) => `<div class="row between" style="padding:6px 0"><span><b class="mono">${esc(p.short_code)}</b> <span class="muted small">${esc(p.model)} · ${p.inches ?? '?'}"</span></span>${stockBadge(p)}</div>`).join('') + (sin.length + bajo.length > 8 ? '<a class="small" href="#stock">Ver todos en Stock →</a>' : '')
       : '<div class="empty">Todo el inventario está disponible</div>'}</div>
   </div>`;
 }
 
 // ---------- filtros de catálogo / inventario ----------
 const techs = (): string[] => [...new Set(st.products.map((p) => p.technology).filter(Boolean))].sort();
-const sizes = (): number[] => [...new Set(st.products.filter((p) => p.category === 'tv').map((p) => p.inches ?? 0))].sort((a, b) => (a || 1e9) - (b || 1e9));
-function filterBar(prefix: 'cat' | 'inv', extra = ''): string {
-  const f = (st.ui[prefix] ??= {});
-  return `<div class="filters"><div class="full"><input class="inp" id="${prefix}-q" placeholder="Buscar por código, modelo, nombre o UPC" value="${esc(f.q ?? '')}" inputmode="search" autocomplete="off"></div>
-    <select class="inp" id="${prefix}-c"><option value="">TV y audio</option><option value="tv" ${f.category === 'tv' ? 'selected' : ''}>Solo televisores</option><option value="audio" ${f.category === 'audio' ? 'selected' : ''}>Solo audio</option></select>
-    <select class="inp" id="${prefix}-i"><option value="">Todas las pulgadas</option>${sizes().map((i) => `<option value="${i}" ${String(f.inches) === String(i) ? 'selected' : ''}>${i ? i + ' pulgadas' : 'Sin pulgadas (revisar)'}</option>`).join('')}</select>
-    <select class="inp" id="${prefix}-t"><option value="">Toda tecnología</option>${techs().map((t) => `<option ${f.tech === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
-    <input class="inp" id="${prefix}-m" placeholder="Filtrar por modelo" value="${esc(f.model ?? '')}">${extra}</div>`;
-}
-function bindFilters(prefix: 'cat' | 'inv', redraw: () => void): void {
-  const f = (st.ui[prefix] ??= {});
-  const map: Record<string, keyof S.ProductFilter> = { q: 'q', c: 'category', i: 'inches', t: 'tech', m: 'model', s: 'stock' };
-  for (const [s, k] of Object.entries(map)) {
-    const el = $opt<HTMLInputElement | HTMLSelectElement>(`#${prefix}-${s}`);
-    if (!el) continue;
-    el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', () => {
-      (f as Record<string, string>)[k] = el.value;
-      redraw();
-    });
-  }
-}
 /** Televisores agrupados por pulgadas y, al final, un grupo con todo el audio. */
 function groupProducts(list: Product[]): { title: string; items: Product[] }[] {
   const tv = S.groupByInches(list.filter((p) => p.category !== 'audio'))
@@ -291,33 +278,171 @@ function groupProducts(list: Product[]): { title: string; items: Product[] }[] {
 // ---------- precios y enlace de Falabella ----------
 const falabellaLink = (p: Product, cls = 'flink'): string => p.falabella_url
   ? `<a class="${cls}" href="${esc(p.falabella_url)}" target="_blank" rel="noopener noreferrer">Ver en Falabella ↗</a>` : '';
-/** Bloque compacto de precios: CMR (si hay), internet y normal tachado. */
-function pricesHTML(p: Product): string {
-  if (!p.price && !p.cmr_price) return '<b>—</b>';
-  const info = S.priceInfo(p);
-  return `<div class="prices">${p.cmr_price ? `<div class="pcmr"><span class="cmrtag">CMR</span> ${formatCLP(p.cmr_price)}</div>` : ''}
-    ${p.price ? `<div class="${p.cmr_price ? 'pint' : 'pcmr plain'}">${p.cmr_price ? 'Internet ' : ''}${formatCLP(p.price)}</div>` : ''}
-    ${p.normal_price && p.normal_price > (p.price || 0) ? `<div class="pnormal"><s>${formatCLP(p.normal_price)}</s>${info.discountPct ? ` <span class="dsc">-${info.discountPct}%</span>` : ''}</div>` : ''}</div>`;
-}
+// ---------- STOCK (ver modelos, stock y cambiarlo: pensado para el teléfono) ----------
+type StockFilter = 'todos' | 'bajo' | 'sin' | 'audio' | `tec:${string}`;
+/** Familias de tecnología, en el orden en que se muestran. */
+const TECHS = ['Micro RGB', 'OLED', 'Neo QLED', 'Mini LED', 'The Frame', 'Crystal UHD'] as const;
+const techOf = (p: Product): string => {
+  if (p.category === 'audio') return 'Audio';
+  const t = p.technology;
+  if (/Frame/i.test(t)) return 'The Frame';
+  if (/HD/.test(t) && !/UHD/.test(t)) return 'Crystal UHD';
+  return (TECHS as readonly string[]).includes(t) ? t : 'Crystal UHD';
+};
+const techClass = (t: string): string => ({ 'Micro RGB': 'rgb', OLED: 'oled', 'Neo QLED': 'neo', 'Mini LED': 'mini', 'The Frame': 'frame', 'Crystal UHD': 'crys', Audio: 'aud' } as Record<string, string>)[t] ?? 'crys';
+const stockState = (stock: number, min: number): 'no' | 'lo' | 'ok' => (stock <= 0 ? 'no' : stock <= min ? 'lo' : 'ok');
+const STATE_LABEL = { no: 'Sin stock', lo: 'Reponer', ok: 'OK' } as const;
+/** Stock que se muestra: el editado (aún sin guardar) o el de la base. */
+const shownStock = (p: Product): number => st.pending.get(p.id) ?? p.stock;
 
-// ---------- CATÁLOGO ----------
-async function vCatalogo(host: HTMLElement): Promise<void> {
-  const tv = st.products.filter((p) => p.category !== 'audio').length;
-  host.innerHTML = head('Catálogo', `${tv} televisores · ${st.products.length - tv} de audio`, '<button class="btn primary" id="np">+ Nuevo producto</button>') + filterBar('cat') + '<div id="catlist"></div>';
-  const draw = (): void => {
-    const groups = groupProducts(S.filterProducts(st.products, st.ui.cat));
-    $('#catlist').innerHTML = groups.length
-      ? groups.map((g) => `<section class="group"><h2><em>${esc(g.title)}</em> <span class="muted small">${g.items.length} modelo${g.items.length > 1 ? 's' : ''}</span></h2><div class="plist">${g.items.map(pcard).join('')}</div></section>`).join('')
-      : `<div class="empty card">${st.products.length ? 'Ningún producto coincide con la búsqueda.' : 'El catálogo está vacío. Agrega productos o impórtalos desde un CSV en Configuración.'}</div>`;
-    $$('.pcard', host).forEach((b) => b.addEventListener('click', () => productModal(b.dataset.id ?? '')));
-  };
-  bindFilters('cat', draw);
-  draw();
-  $('#np').onclick = () => productForm();
+function stockMatches(p: Product, f: StockFilter, q: string): boolean {
+  const s = stockState(shownStock(p), p.low_stock_threshold);
+  if (f === 'bajo' && s !== 'lo') return false;
+  if (f === 'sin' && s !== 'no') return false;
+  if (f === 'audio' && p.category !== 'audio') return false;
+  if (f.startsWith('tec:') && techOf(p) !== f.slice(4)) return false;
+  if (!q) return true;
+  const hay = S.normText([p.short_code, p.model, p.name, p.upc, p.technology].join(' '));
+  return S.normText(q).split(/\s+/).every((t) => hay.includes(t));
 }
-const pcard = (p: Product): string => `<div class="pwrap"><button class="pcard" data-id="${p.id}"><div class="row between"><span class="code">${esc(p.short_code)}</span><span>${stockBadge(p)}</span></div>
-  <div class="nm">${esc(p.name) || '<span class="muted">(sin nombre)</span>'}</div><div class="small muted">Modelo ${esc(p.model) || '—'}${p.upc ? ' · UPC ' + esc(p.upc) : ''}</div>
-  <div class="meta"><span class="chip info">${esc(p.technology) || (p.category === 'audio' ? 'Audio' : 'Sin tecnología')}</span>${p.category === 'tv' ? `<span class="chip info">${p.inches ? p.inches + '"' : '? pulg.'}</span>` : ''}${p.needs_review ? '<span class="chip rev">Revisar datos</span>' : ''}<span style="margin-left:auto">${pricesHTML(p)}</span></div></button>${falabellaLink(p)}</div>`;
+function tvBars(): string {
+  const groups = [...TECHS.filter((t) => t !== 'The Frame'), 'Audio'].map((t) => ({
+    t, v: st.products.filter((p) => techOf(p) === t || (t === 'Crystal UHD' && techOf(p) === 'The Frame')).reduce((a, p) => a + Math.max(0, shownStock(p)), 0),
+  }));
+  const mx = Math.max(1, ...groups.map((g) => g.v)), slot = 300 / groups.length;
+  const label = (t: string): string => ({ 'Micro RGB': 'RGB', 'Neo QLED': 'Neo', 'Mini LED': 'Mini', 'Crystal UHD': 'Crystal' } as Record<string, string>)[t] ?? t;
+  return groups.map((g, i) => {
+    const h = Math.max(4, 110 * g.v / mx), x = 30 + i * slot + (slot - 36) / 2;
+    return `<rect x="${x.toFixed(1)}" y="${(172 - h).toFixed(1)}" width="36" height="${h.toFixed(1)}" rx="6" class="tb-${techClass(g.t)}"/>
+      <text x="${(x + 18).toFixed(1)}" y="${(164 - h).toFixed(1)}" text-anchor="middle" class="tvn">${g.v}</text>
+      <text x="${(x + 18).toFixed(1)}" y="194" text-anchor="middle" class="tvl">${esc(label(g.t))}</text>`;
+  }).join('');
+}
+function stockSummary(): string {
+  const units = st.products.reduce((a, p) => a + Math.max(0, shownStock(p)), 0);
+  const withStock = st.products.filter((p) => shownStock(p) > 0).length;
+  const lo = st.products.filter((p) => stockState(shownStock(p), p.low_stock_threshold) === 'lo').length;
+  const no = st.products.filter((p) => shownStock(p) <= 0).length;
+  return `<div><b>${units}</b><span>unidades en tienda</span></div><div><b>${withStock}</b><span>modelos con stock</span></div>
+    <div class="${lo ? 'al' : ''}"><b>${lo}</b><span>a reponer</span></div><div class="${no ? 'al' : ''}"><b>${no}</b><span>sin stock</span></div>`;
+}
+function stockChips(): string {
+  const f = st.ui.sf ?? 'todos';
+  const techs = TECHS.filter((t) => st.products.some((p) => techOf(p) === t));
+  const chips: [StockFilter, string][] = [['todos', 'Todos'], ['bajo', 'A reponer'], ['sin', 'Sin stock'], ...techs.map((t): [StockFilter, string] => [`tec:${t}`, t]),
+    ...(st.products.some((p) => p.category === 'audio') ? [['audio', 'Audio'] as [StockFilter, string]] : [])];
+  return chips.map(([k, l]) => `<button type="button" class="s-chip" data-f="${esc(k)}" aria-pressed="${f === k}">${esc(l)}</button>`).join('');
+}
+function stockCard(p: Product): string {
+  const v = shownStock(p), changed = st.pending.has(p.id), s = stockState(v, p.low_stock_threshold), t = techOf(p);
+  const price = (val: number | null, label: string, cls = ''): string => val ? `<span class="${cls}"><i>${label}</i>${formatCLP(val)}</span>` : '';
+  const info = S.priceInfo(p);
+  return `<article class="s-card${changed ? ' chg' : ''}" data-id="${p.id}">
+    <div class="s-main">
+      <h3 class="s-m">${esc(shortName(p))}</h3>
+      <div class="s-cds"><span><i>Código</i> ${esc(p.short_code)}</span>${p.model ? `<span><i>Modelo</i> ${esc(p.model)}</span>` : ''}</div>
+      <div class="s-pr">${price(p.price, 'Internet')}${price(p.cmr_price, 'CMR', 'cmr')}${p.normal_price && p.normal_price > (info.best || 0) ? `<span class="nor"><i>Normal${info.discountPct ? ` · -${info.discountPct}%` : ''}</i><s>${formatCLP(p.normal_price)}</s></span>` : ''}${p.falabella_url ? `<a href="${esc(p.falabella_url)}" target="_blank" rel="noopener noreferrer">Ver en Falabella ↗</a>` : ''}</div>
+      <div class="s-tags"><span class="s-tag st ${s}">${STATE_LABEL[s]}</span><span class="s-tag tec ${techClass(t)}">${esc(t === 'Audio' ? p.technology || 'Audio' : p.technology || t)}</span>${p.needs_review ? '<span class="s-tag rev">Revisar datos</span>' : ''}${info.expired ? '<span class="s-tag rev">Oferta vencida</span>' : ''}</div>
+    </div>
+    <div class="s-stk"><span class="s-stl">Stock</span>
+      <div class="s-step"><button type="button" data-a="dec" aria-label="Restar una unidad de ${esc(shortName(p))}">−</button><input type="number" min="0" inputmode="numeric" data-a="set" value="${v}" aria-label="Stock de ${esc(shortName(p))}"><button type="button" data-a="inc" aria-label="Sumar una unidad a ${esc(shortName(p))}">+</button></div>
+      <span class="s-stl">${changed ? `antes ${p.stock}` : v > 0 ? `${v} para venta` : 'sin unidades'}</span></div>
+    <div class="s-row"><button type="button" class="s-lnk" data-a="sell">Vender</button><span class="sp"></span><button type="button" class="s-lnk" data-a="ficha">Ver ficha</button></div>
+  </article>`;
+}
+function drawStockList(): void {
+  const host = $opt('#slist');
+  if (!host) return;
+  const f = st.ui.sf ?? 'todos', q = st.ui.sq ?? '';
+  const groups = groupProducts(st.products.filter((p) => stockMatches(p, f, q)));
+  host.innerHTML = groups.length ? groups.map((g) => {
+    const units = g.items.reduce((a, p) => a + Math.max(0, shownStock(p)), 0);
+    return `<section class="s-grp"><h2 class="s-gh"><span>${g.title === 'Audio' ? 'Audio' : g.title.replace('"', ' pulgadas')}</span><span class="muted">${units} ${units === 1 ? 'disponible' : 'disponibles'}</span></h2><div class="s-list">${g.items.map(stockCard).join('')}</div></section>`;
+  }).join('') : `<div class="empty card">${st.products.length ? 'Ningún modelo coincide con el filtro.' : 'El catálogo está vacío. Agrega un producto o impórtalos desde Configuración.'}</div>`;
+  const sum = $opt('#ssum'); if (sum) sum.innerHTML = stockSummary();
+  const bars = $opt('#tvbars'); if (bars) bars.innerHTML = tvBars();
+  drawSaveBar();
+}
+function drawSaveBar(): void {
+  const bar = $opt('#ssave');
+  if (!bar) return;
+  const n = st.pending.size;
+  bar.classList.toggle('on', n > 0);
+  const lbl = $opt('#spend'); if (lbl) lbl.textContent = n === 1 ? '1 cambio sin guardar' : `${n} cambios sin guardar`;
+}
+function setPending(p: Product, value: number): void {
+  const v = Math.max(0, Math.min(100000, Math.floor(value) || 0));
+  if (v === p.stock) st.pending.delete(p.id); else st.pending.set(p.id, v);
+  const card = $opt(`.s-card[data-id="${p.id}"]`);
+  if (card) card.outerHTML = stockCard(p);
+  const sum = $opt('#ssum'); if (sum) sum.innerHTML = stockSummary();
+  const bars = $opt('#tvbars'); if (bars) bars.innerHTML = tvBars();
+  drawSaveBar();
+}
+async function saveStock(): Promise<void> {
+  if (!st.pending.size) return;
+  const note = ($opt<HTMLInputElement>('#snote')?.value ?? '').trim();
+  const items = [...st.pending.entries()].map(([id, target]) => ({ product: id, expected: byId(id)?.stock ?? 0, target }));
+  const btn = $<HTMLButtonElement>('#ssv');
+  await guard(btn, async () => {
+    try {
+      const r = await rpc('setStocks', { items, note });
+      st.pending.clear();
+      await loadCore();
+      drawStockList();
+      const n = $opt<HTMLInputElement>('#snote'); if (n) n.value = '';
+      toast(r.changed === 1 ? 'Stock guardado (1 modelo)' : `Stock guardado (${r.changed} modelos)`, 'ok');
+    } catch (e) {
+      if (errCode(e) === 'CAMBIO_CONCURRENTE') { await loadCore(); drawStockList(); }
+      throw e;
+    }
+  });
+}
+async function vStock(host: HTMLElement): Promise<void> {
+  const tv = st.products.filter((p) => p.category !== 'audio').length;
+  host.innerHTML = `<section class="s-hero"><div class="s-hin">
+      <div><p class="s-k">Samsung · Televisores y audio</p><h1>Stock</h1>
+        <p class="s-upd">${tv} televisores · ${st.products.length - tv} de audio</p>
+        <span class="live s-live ${st.live ? '' : 'off'}" id="live">${st.live ? 'Conectado' : 'Sin conexión'}</span></div>
+      <svg class="s-tv" viewBox="0 0 360 250" role="img" aria-label="Unidades en tienda por tecnología"><rect x="10" y="8" width="340" height="206" rx="16" class="tvf"/><rect x="20" y="18" width="320" height="186" rx="8" class="tvs"/><g id="tvbars">${tvBars()}</g><rect x="150" y="214" width="60" height="16" class="tvf"/><rect x="110" y="228" width="140" height="8" rx="4" class="tvf"/></svg>
+    </div></section>
+    <div class="s-sum" id="ssum">${stockSummary()}</div>
+    <div class="s-chips" id="schips">${stockChips()}</div>
+    <div class="s-tools"><input type="search" class="s-q" id="sqs" placeholder="Buscar modelo o código" value="${esc(st.ui.sq ?? '')}" autocomplete="off"><button type="button" class="btn" id="np">+ Nuevo</button></div>
+    <p class="small muted s-note">${(() => { const d = st.products.map((p) => p.prices_checked_at).filter(Boolean).sort().pop(); return d ? `Precios de Falabella revisados el ${S.formatYmd(d)}. Toca "Ver en Falabella" para comprobarlos.` : ''; })()}</p>
+    <div id="slist"></div>
+    <div class="s-save" id="ssave"><div class="in"><b id="spend"></b><input class="s-nt" id="snote" placeholder="Nota (opcional): llegada de pedido, conteo…" maxlength="300"><button type="button" class="btn" id="sdis">Descartar</button><button type="button" class="btn primary" id="ssv">Guardar</button></div></div>`;
+  drawStockList();
+  $('#schips').addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-f]');
+    if (!b) return;
+    st.ui.sf = b.dataset.f as StockFilter;
+    $('#schips').innerHTML = stockChips();
+    drawStockList();
+  });
+  $<HTMLInputElement>('#sqs').addEventListener('input', (e) => { st.ui.sq = (e.target as HTMLInputElement).value; drawStockList(); });
+  $('#np').onclick = () => productForm();
+  $('#ssv').onclick = () => void saveStock();
+  $('#sdis').onclick = () => { st.pending.clear(); drawStockList(); };
+  const list = $('#slist');
+  list.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-a]');
+    const card = b?.closest<HTMLElement>('.s-card');
+    const p = card ? byId(card.dataset.id ?? '') : undefined;
+    if (!b || !p) return;
+    const a = b.dataset.a;
+    if (a === 'inc') setPending(p, shownStock(p) + 1);
+    else if (a === 'dec') setPending(p, shownStock(p) - 1);
+    else if (a === 'ficha') productModal(p.id);
+    else if (a === 'sell') { st.sale = { product: p, token: S.uuid() }; go('vender'); }
+  });
+  list.addEventListener('change', (e) => {
+    const inp = e.target as HTMLInputElement;
+    if (inp.dataset.a !== 'set') return;
+    const p = byId(inp.closest<HTMLElement>('.s-card')?.dataset.id ?? '');
+    if (p) setPending(p, Number(inp.value));
+  });
+}
 
 function barcodeBlock(p: Product, big = false): string {
   if (!p.upc) return '<div class="warnbox">Este producto no tiene UPC registrado: no se puede generar código de barras.</div>';
@@ -454,25 +579,6 @@ function stockForm(p: Product): void {
       };
     },
   });
-}
-
-// ---------- INVENTARIO ----------
-async function vInventario(host: HTMLElement): Promise<void> {
-  const inv = (st.ui.inv ??= {});
-  const sin = st.products.filter((p) => p.stock <= 0).length, bajo = st.products.filter((p) => S.stockStatus(p.stock, p.low_stock_threshold) === 'bajo').length;
-  host.innerHTML = head('Inventario', 'Stock compartido entre todos los dispositivos') + `<div class="grid g4" style="margin-bottom:14px">
-    <div class="card kpi"><div class="l">Productos</div><div class="v">${st.products.length}</div></div><div class="card kpi"><div class="l">Unidades en stock</div><div class="v">${sum(st.products, (p) => Math.max(0, p.stock))}</div></div>
-    <div class="card kpi"><div class="l">Sin stock</div><div class="v" style="color:var(--bad)">${sin}</div></div><div class="card kpi"><div class="l">Stock bajo</div><div class="v" style="color:var(--warn)">${bajo}</div></div></div>` +
-    filterBar('inv', `<select class="inp" id="inv-s"><option value="">Todo el stock</option><option value="sin" ${inv.stock === 'sin' ? 'selected' : ''}>Solo sin stock</option><option value="bajo" ${inv.stock === 'bajo' ? 'selected' : ''}>Solo stock bajo</option></select>`) + '<div id="invlist"></div>';
-  const draw = (): void => {
-    const groups = groupProducts(S.filterProducts(st.products, st.ui.inv));
-    $('#invlist').innerHTML = groups.length ? groups.map((g) => `<section class="group"><h2><em>${esc(g.title)}</em></h2><div class="card scroll" style="padding:4px 8px"><table class="tbl"><thead><tr><th>Código</th><th>Producto</th><th>Tecnología</th><th class="right">Precio</th><th>Stock</th><th></th></tr></thead><tbody>${g.items.map((p) =>
-      `<tr><td class="mono"><b>${esc(p.short_code)}</b></td><td><a href="#" data-p="${p.id}" style="color:inherit;text-decoration:none"><b>${esc(p.model) || '—'}</b><div class="small muted">${esc(p.name)}</div></a>${falabellaLink(p, 'flink small')}</td><td>${esc(p.technology) || '—'}</td><td class="right nowrap">${pricesHTML(p)}</td><td class="nowrap">${stockBadge(p)}</td><td class="right nowrap"><button class="btn sm" data-mv="${p.id}">Mover stock</button></td></tr>`).join('')}</tbody></table></div></section>`).join('') : '<div class="empty card">Sin resultados.</div>';
-    $$('[data-p]', host).forEach((a) => { a.onclick = (e) => { e.preventDefault(); productModal(a.dataset.p ?? ''); }; });
-    $$('[data-mv]', host).forEach((b) => { b.onclick = () => { const p = byId(b.dataset.mv ?? ''); if (p) stockForm(p); }; });
-  };
-  bindFilters('inv', draw);
-  draw();
 }
 
 // ---------- REGISTRAR VENTA ----------
@@ -849,7 +955,7 @@ async function importItems(items: CatalogItem[]): Promise<void> {
 }
 
 const VIEWS: Record<RouteId, View> = {
-  inicio: vInicio, inventario: vInventario, vender: vVender, catalogo: vCatalogo, diarias: vDiarias,
+  inicio: vInicio, stock: vStock, vender: vVender, diarias: vDiarias,
   mensuales: vMensuales, metas: vMetas, historial: vHistorial, reportes: vReportes, config: vConfig,
 };
 

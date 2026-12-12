@@ -31,7 +31,8 @@ samsung-stock/
 ├── db/migrations/        ← cambios de la base, numerados (se aplican solos al publicar)
 │   ├── 001_esquema_base.sql        tablas y funciones de venta/stock
 │   ├── 002_catalogo_falabella.sql  52 modelos Samsung de Falabella con precios y enlaces
-│   └── 003_tipo_de_venta.sql       Boleta / F12 / Kiosco (solo Boleta descuenta stock)
+│   ├── 003_tipo_de_venta.sql       Boleta / F12 / Kiosco (solo Boleta descuenta stock)
+│   └── 004_ajuste_stock.sql        guardar varios cambios de stock de una vez
 ├── server/migrate.ts     ← aplica las migraciones pendientes
 ├── scripts/              ← servidor local, migrar y crear migraciones
 └── tests/                ← pruebas
@@ -118,6 +119,16 @@ Cambia `APP_PIN` en Vercel y vuelve a publicar (**Deployments → ⋯ → Redepl
 
 ---
 
+## Pantalla Stock (pensada para el teléfono)
+Reúne el catálogo y el inventario en una sola pantalla, con el mismo estilo que hisense-stock:
+
+- Arriba, el resumen: unidades en tienda, modelos con stock, a reponer y sin stock, y un gráfico con las unidades por tecnología.
+- Filtros en botones (Todos, A reponer, Sin stock, OLED, Neo QLED, Mini LED, Audio…) y buscador por modelo o código.
+- Una tarjeta por modelo, agrupada por pulgadas: nombre, código, modelo, precios (Internet, CMR, Normal), **Ver en Falabella**, estado y tecnología.
+- Para cambiar el stock: botones **− / +** (o escribir el número). Los cambios quedan marcados y aparece una barra abajo con **Guardar** (con una nota opcional) o **Descartar**.
+- Al guardar, cada cambio queda en el historial como stock inicial, entrada o salida. Si otro teléfono cambió el mismo modelo mientras tanto, no se pisa: la app avisa y muestra el stock actualizado para que lo revises.
+- **Ver ficha** abre el detalle (editar, código de barras, eliminar) y **Vender** lleva directo a registrar la venta de ese modelo. **+ Nuevo** agrega un producto.
+
 ## Registrar una venta
 1. Elige el **tipo de venta** (el dispositivo recuerda el último usado):
 
@@ -160,8 +171,8 @@ npm run typecheck           # TypeScript estricto, sin errores
 npm test                    # lógica + PIN/sesión + API (sin base de datos): 23 pruebas
 
 # Con una base de pruebas (PostgreSQL local o una rama de Neon, conexión SIN "-pooler"):
-TEST_DATABASE_URL=postgresql://... npm run test:db        # API + reglas SQL: 11 grupos
-TEST_DATABASE_URL=postgresql://... npm run test:browser   # Chromium real: 56 verificaciones
+TEST_DATABASE_URL=postgresql://... npm run test:db        # API + reglas SQL: 12 grupos
+TEST_DATABASE_URL=postgresql://... npm run test:browser   # Chromium real: 63 verificaciones
 ```
 
 Las pruebas de base crean un esquema temporal, aplican las migraciones ahí y lo borran al final; no tocan tus datos.

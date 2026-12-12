@@ -51,6 +51,10 @@ export const schemas = {
   updateProduct: z.object({ id, product: productInput }),
   deleteProduct: z.object({ id }),
   adjustStock: z.object({ product: id, kind: z.enum(['inicial', 'entrada', 'salida']), qty: z.number().int().min(1).max(100_000), note: z.string().max(300) }),
+  setStocks: z.object({
+    items: z.array(z.object({ product: id, expected: z.number().int(), target: z.number().int().min(0, 'el stock no puede ser negativo').max(100_000) })).min(1).max(500),
+    note: z.string().trim().max(300),
+  }),
   registerSale: z.object({
     product: id, qty: z.number().int().min(1).max(1000), price: clp.min(1), token: id,
     seller: z.string().trim().max(80), allowNegative: z.boolean(),
@@ -170,6 +174,10 @@ export const actions: Omit<Impl, 'login' | 'logout' | 'session'> = {
   async adjustStock(db, { product, kind, qty, note }) {
     await db.query(`select adjust_stock($1, $2, $3, $4)`, [product, kind, qty, note]);
     return { ok: true };
+  },
+
+  async setStocks(db, { items, note }) {
+    return one(await db.query<{ r: { changed: number } }>(`select set_stocks($1::jsonb, $2) as r`, [JSON.stringify(items), note])).r;
   },
 
   async registerSale(db, { product, qty, price, token, seller, allowNegative, saleType }) {
