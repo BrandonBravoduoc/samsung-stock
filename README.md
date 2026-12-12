@@ -28,13 +28,15 @@ samsung-stock/
 │   ├── shared/lib.ts     ← lógica pura: CLP, fechas Chile, códigos de barras, CSV
 │   └── client/           ← la app del navegador (main.ts, ui.ts, scanner.ts, api.ts)
 ├── public/               ← index.html, styles.css (app.js se genera al compilar)
-├── db/schema.sql         ← tablas y funciones de la base (se ejecuta en Neon)
-├── db/seed-falabella.sql ← 52 modelos Samsung de Falabella con precios y enlaces
-├── scripts/dev-server.ts ← servidor local para desarrollo
+├── db/migrations/        ← cambios de la base, numerados (se aplican solos al publicar)
+│   ├── 001_esquema_base.sql        tablas y funciones de venta/stock
+│   └── 002_catalogo_falabella.sql  52 modelos Samsung de Falabella con precios y enlaces
+├── server/migrate.ts     ← aplica las migraciones pendientes
+├── scripts/              ← servidor local, migrar y crear migraciones
 └── tests/                ← pruebas
 ```
 
-Las reglas importantes siguen viviendo en la base (`db/schema.sql`): el stock se calcula como suma de movimientos, las ventas simultáneas sobre el mismo producto se ordenan con bloqueo de fila y un doble toque en “Confirmar” no duplica la venta.
+Las reglas importantes siguen viviendo en la base (`db/migrations/001_esquema_base.sql`): el stock se calcula como suma de movimientos, las ventas simultáneas sobre el mismo producto se ordenan con bloqueo de fila y un doble toque en “Confirmar” no duplica la venta.
 
 ---
 
@@ -42,11 +44,10 @@ Las reglas importantes siguen viviendo en la base (`db/schema.sql`): el stock se
 
 ### 1 · Crear la base en Neon
 1. Entra a <https://neon.tech>, crea una cuenta y un proyecto (`samsung-stock`). Región sugerida: **AWS São Paulo (sa-east-1)**.
-2. Abre **SQL Editor**, pega **todo** el contenido de `db/schema.sql` y presiona **Run**.
-3. Ve a **Connect** (o *Connection Details*) y copia la **connection string**. Se ve así:
+2. Ve a **Connect** (o *Connection Details*) y copia la **connection string**. Se ve así:
    `postgresql://usuario:clave@ep-xxxx-pooler.sa-east-1.aws.neon.tech/neondb?sslmode=require`
 
-> `schema.sql` se puede ejecutar de nuevo sin perder datos (usa `if not exists`).
+No necesitas ejecutar SQL a mano: las tablas y el catálogo se crean solos en la primera publicación (ver *Cambios en la base*).
 
 ### 2 · Publicar en Vercel (se despliega solo en cada push)
 1. Sube el proyecto a GitHub (`git add .`, `git commit -m "..."`, `git push`).
@@ -71,20 +72,39 @@ TypeScript, pruebas unitarias, build, pruebas de base de datos contra un Postgre
 
 > Ojo: Vercel publica aunque una prueba falle. Antes de hacer push a `main`, revisa que el último commit tenga ✓ (o trabaja en otra rama y une a `main` cuando esté en verde).
 
-**Cambios en la base:** si modificas `db/schema.sql`, ejecútalo de nuevo en Neon (**SQL Editor → pegar → Run**) **antes** de hacer push a `main`. Es seguro repetirlo: no borra tablas ni datos. Haz siempre cambios que agreguen, no que borren, para que la versión anterior de la app siga funcionando.
+### Cambios en la base (migraciones automáticas)
+Cada cambio de la base es un archivo numerado en `db/migrations/`. En cada **publicación a producción**, Vercel ejecuta `npm run vercel-build`, que primero aplica en Neon **solo las migraciones que faltan** y después compila la app. No hay que correr nada a mano.
+
+- Cada migración se aplica **una sola vez** y queda anotada en la tabla `schema_migrations`.
+- Corre dentro de una transacción: si algo falla, no se aplica nada de ese archivo, **el despliegue se detiene** y la versión anterior de la app sigue funcionando. El error aparece en el log del despliegue en Vercel.
+- Las previsualizaciones (otras ramas / pull requests) **no** tocan la base.
+
+Para hacer un cambio, por ejemplo actualizar precios de algunos códigos:
+```bash
+npm run migration -- precios enero      # crea db/migrations/003_precios_enero.sql
+```
+Escribe el SQL en ese archivo (trae ejemplos), por ejemplo:
+```sql
+update products set price = 349990, cmr_price = 339990, normal_price = 629990,
+       offer_until = date '2027-01-15', prices_checked_at = current_date
+where short_code = '80758957';
+```
+y luego `git add .`, `git commit`, `git push` a `main`. Solo se ejecuta ese archivo nuevo.
+
+Reglas: **nunca edites una migración ya publicada** (si lo haces, se avisa en el log y no se vuelve a ejecutar); para corregir algo, crea otra. Prefiere cambios que agreguen y no que borren, para que la versión anterior de la app siga funcionando mientras se publica la nueva.
+
+Para aplicarlas desde tu computador (opcional): pon `DATABASE_URL` en `.env` y ejecuta `npm run migrate`.
 
 **Volver atrás:** Vercel → *Deployments* → elige la versión anterior → **Instant Rollback**.
 
-### 4 · Cargar el catálogo Samsung de Falabella
-`db/seed-falabella.sql` trae **52 modelos Samsung** (42 televisores y 10 de audio) tomados de falabella.com el 12/12/2026. Solo incluye productos vendidos por **Falabella** o por la **tienda oficial Samsung** en Falabella; quedaron fuera los revendedores externos y los accesorios.
+### 4 · Catálogo Samsung de Falabella
+La migración `002_catalogo_falabella.sql` carga **52 modelos Samsung** (42 televisores y 10 de audio) tomados de falabella.com el 12/12/2026, en la primera publicación. Solo incluye productos vendidos por **Falabella** o por la **tienda oficial Samsung** en Falabella; quedaron fuera los revendedores externos y los accesorios.
 
 Cada modelo trae: código Falabella (código corto), nombre, modelo, pulgadas, tecnología, **precio CMR** (si tiene), **precio internet**, **precio normal** (el tachado), fecha hasta la que rige la oferta, quién lo vende y el **enlace directo** a su página en Falabella.
 
-Para cargarlo: Neon → **SQL Editor** → pega todo `db/seed-falabella.sql` → **Run** (después de `schema.sql`).
-- Se puede ejecutar de nuevo para actualizar precios: no toca el stock ni el UPC.
 - El stock parte en 0: cárgalo en **Inventario → Mover stock → Stock inicial**.
 - Falabella no publica el UPC, así que los modelos vienen sin código de barras; agrégalo en **Editar** si lo necesitas para escanear.
-- Las ofertas cambian seguido. Cuando la fecha de una oferta pasa, la app lo avisa al vender; corrige el precio en **Editar**.
+- Las ofertas cambian seguido: cuando la fecha de una oferta pasa, la app lo avisa al vender. Corrige el precio en **Editar** o con una migración nueva.
 
 ### 5 · Primer uso
 1. Abre el enlace e ingresa el PIN.
@@ -129,7 +149,7 @@ TEST_DATABASE_URL=postgresql://... npm run test:db        # API + reglas SQL: 10
 TEST_DATABASE_URL=postgresql://... npm run test:browser   # Chromium real: 45 verificaciones
 ```
 
-Las pruebas de base crean un esquema temporal y lo borran al final; no tocan tus datos.
+Las pruebas de base crean un esquema temporal, aplican las migraciones ahí y lo borran al final; no tocan tus datos.
 
 **Qué se probó:** PIN correcto e incorrecto, bloqueo tras 5 intentos, cookie firmada y vencida, validación de datos, stock (inicial, entradas, salidas), venta con precio libre sin alterar el catálogo, venta duplicada (mismo token), 12 ventas simultáneas sobre 3 unidades (se aprueban exactamente 3), venta sin stock con confirmación, anulación con devolución de stock, metas, historial, reportes CSV y todas las pantallas en el navegador.
 **Probado contra PostgreSQL 16 local, todavía no contra tu proyecto real de Neon.** Después de publicar, haz una venta de prueba y anúlala.

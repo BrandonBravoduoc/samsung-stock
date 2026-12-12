@@ -1,13 +1,6 @@
--- =====================================================================
--- SAMSUNG STOCK - Catálogo Samsung (TV y audio) tomado de falabella.com
--- Precios revisados el 12/12/2026. Solo productos vendidos por Falabella o por
--- la tienda oficial Samsung dentro de Falabella (52 modelos).
---
--- Cómo usarlo: Neon > SQL Editor > pega todo > Run (después de db/schema.sql).
--- Se puede ejecutar de nuevo: si el código ya existe, solo actualiza nombre,
--- modelo, precios, oferta y enlace. NO toca el stock, el UPC ni la alerta de stock.
--- El stock parte en 0: cárgalo en Inventario > Mover stock > Stock inicial.
--- =====================================================================
+-- 002 · Catálogo Samsung (TV y audio) de falabella.com, precios al 12/12/2026.
+-- 52 modelos vendidos por Falabella o por la tienda oficial Samsung en Falabella.
+-- Si un código ya existe, solo actualiza nombre, modelo, precios, oferta y enlace (no toca stock ni UPC).
 insert into products (short_code, name, model, inches, technology, price, cmr_price, normal_price,
                       offer_until, falabella_url, seller, category, needs_review, review_note, prices_checked_at)
 select v.short_code, v.name, v.model, v.inches, v.technology, v.price, v.cmr_price, v.normal_price,

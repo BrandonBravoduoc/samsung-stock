@@ -3,8 +3,8 @@
 #
 # En cada push y pull request revisa que el proyecto esté sano.
 # La publicación la hace Vercel por su cuenta (integración con GitHub):
-#   push a main -> producción   |   otras ramas / PR -> previsualización
-# Este workflow no necesita secretos.
+#   push a main -> aplica migraciones en Neon + producción   |   otras ramas / PR -> previsualización
+# Este workflow no necesita secretos: prueba las migraciones en un PostgreSQL temporal.
 # =====================================================================
 name: Pruebas
 
@@ -68,10 +68,13 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - run: npm ci
-      - name: Validar que schema.sql se puede ejecutar dos veces (idempotente)
+      - name: Probar las migraciones (todas, y que la segunda pasada no haga nada)
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
         run: |
-          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -1 -f db/schema.sql
-          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -1 -f db/schema.sql
+          npm run migrate
+          npm run migrate | tee /tmp/segunda.txt
+          grep -q "al día" /tmp/segunda.txt
       - name: Pruebas de API + reglas SQL
         run: npm run test:db
       - name: Instalar Chromium

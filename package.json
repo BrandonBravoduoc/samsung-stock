@@ -4,9 +4,14 @@
   "private": true,
   "type": "module",
   "description": "SAMSUNG STOCK - inventario y ventas de televisores (TypeScript + Neon + Vercel)",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build": "esbuild src/client/main.ts --bundle --format=esm --target=es2020 --minify --sourcemap --outfile=public/app.js",
+    "vercel-build": "tsx scripts/migrate.ts && npm run build",
+    "migrate": "tsx scripts/migrate.ts",
+    "migration": "tsx scripts/new-migration.ts",
     "dev": "tsx scripts/dev-server.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/lib.test.ts tests/auth.test.ts",

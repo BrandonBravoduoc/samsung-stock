@@ -1,12 +1,6 @@
--- =====================================================================
--- SAMSUNG STOCK - Esquema de base de datos para Neon (PostgreSQL)
--- Ejecutar completo una sola vez en: Neon Console > SQL Editor > Run
---
--- Proyecto personal: sin usuarios ni roles. El acceso a la app se
--- protege con un PIN numérico que valida el servidor (api/rpc.ts).
--- Las reglas de stock y ventas siguen viviendo aquí, en funciones
--- atómicas, para que no se dupliquen ventas ni se pierda stock.
--- =====================================================================
+-- 001 · Esquema base de SAMSUNG STOCK (tablas, funciones de venta/stock, vistas).
+-- Es idempotente: si la base ya tenía las tablas (creadas a mano con el schema.sql antiguo), solo agrega lo que falte.
+
 
 create extension if not exists pgcrypto;
 

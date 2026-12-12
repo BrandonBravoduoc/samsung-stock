@@ -4,11 +4,11 @@
    Con Neon, usa una rama de pruebas y la conexión SIN pooler (sin "-pooler" en el host). */
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import pg from 'pg';
 import { authConfigFromEnv, createToken } from '../server/auth.js';
 import type { Db } from '../server/db.js';
 import { createHandler } from '../server/handler.js';
+import { loadMigrations, runMigrations } from '../server/migrate.js';
 import type { Action, Params, Product, Result, Sale, StockMovement } from '../src/shared/types.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -48,7 +48,10 @@ let p1 = '', p2 = '';
 before(async () => {
   await admin.query(`create schema ${schema}`);
   const c = await pool.connect();
-  try { await c.query(await readFile('db/schema.sql', 'utf8')); } finally { c.release(); }
+  try {
+    const r = await runMigrations(c, (await loadMigrations()).filter((m) => m.version === '001'), () => undefined);
+    assert.deepEqual(r.applied, ['001_esquema_base']);
+  } finally { c.release(); }
 });
 after(async () => {
   await pool.end();
@@ -146,17 +149,35 @@ test('Producto con precios de Falabella: guarda CMR, normal, oferta y enlace', a
   await rpc('deleteProduct', { id });
 });
 
-test('Carga de Falabella (db/seed-falabella.sql): 52 modelos y re-ejecutable', async () => {
-  const seed = await readFile('db/seed-falabella.sql', 'utf8');
-  await pool.query(seed);
-  await rpc('adjustStock', { product: (await rpc('core', {})).products.find((p) => p.short_code === '80758957')?.id ?? '', kind: 'inicial', qty: 4, note: '' });
-  await pool.query(seed); // segunda vez: actualiza precios sin tocar el stock
+test('Migraciones: aplican solo las pendientes, una vez, y la 002 carga los 52 modelos', async () => {
+  const all = await loadMigrations();
+  assert.ok(all.length >= 2);
+  const c = await pool.connect();
+  try {
+    const r1 = await runMigrations(c, all, () => undefined);
+    assert.deepEqual(r1.applied, all.filter((m) => m.version !== '001').map((m) => `${m.version}_${m.name}`), 'la 001 ya estaba: no se repite');
+    await rpc('adjustStock', { product: (await rpc('core', {})).products.find((p) => p.short_code === '80758957')?.id ?? '', kind: 'inicial', qty: 4, note: '' });
+    const r2 = await runMigrations(c, all, () => undefined);
+    assert.equal(r2.applied.length, 0, 'segunda vez no hace nada');
+    assert.equal(r2.skipped, all.length);
+    // Si alguien edita una migración ya aplicada, se avisa y no se vuelve a ejecutar.
+    const edited = all.map((m) => (m.version === '002' ? { ...m, checksum: 'otro' } : m));
+    const r3 = await runMigrations(c, edited, () => undefined);
+    assert.deepEqual(r3.changed, ['002_catalogo_falabella']);
+    // Una migración con error no deja nada a medias.
+    const bad = { version: '999', name: 'rota', checksum: 'x', sql: `alter table products add column temp_x int; select 1/0;` };
+    await assert.rejects(runMigrations(c, [...all, bad], () => undefined), /999_rota/);
+    const col = await c.query(`select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'products' and column_name = 'temp_x'`);
+    assert.equal(col.rows.length, 0, 'rollback completo');
+    const reg = await c.query(`select 1 from schema_migrations where version = '999'`);
+    assert.equal(reg.rows.length, 0);
+  } finally { c.release(); }
   const ps = (await rpc('core', {})).products.filter((p) => p.prices_checked_at === '2026-12-12' && p.short_code !== 'FAL1');
   assert.equal(ps.length, 52);
   assert.equal(ps.filter((p) => p.category === 'audio').length, 10);
   assert.ok(ps.every((p) => p.falabella_url === `https://www.falabella.com/falabella-cl/product/${p.short_code}`));
   assert.ok(ps.every((p) => p.seller === 'Falabella' || p.seller === 'Samsung'));
-  assert.equal(ps.find((p) => p.short_code === '80758957')?.stock, 4, 'volver a cargar no borra el stock');
+  assert.equal(ps.find((p) => p.short_code === '80758957')?.stock, 4, 'migrar de nuevo no borra el stock');
   const oled = ps.find((p) => p.short_code === '80758963');
   assert.deepEqual([oled?.cmr_price, oled?.price, oled?.normal_price, oled?.inches], [849990, 869990, 1599990, 55]);
 });

@@ -10,6 +10,7 @@ import { chromium } from 'playwright';
 import { authConfigFromEnv } from '../server/auth.js';
 import type { Db } from '../server/db.js';
 import { createHandler } from '../server/handler.js';
+import { loadMigrations, runMigrations } from '../server/migrate.js';
 
 const url = process.env.TEST_DATABASE_URL;
 if (!url) { console.error('Define TEST_DATABASE_URL para correr esta prueba.'); process.exit(1); }
@@ -18,7 +19,8 @@ const schema = `ss_smoke_${Date.now()}`;
 const admin = new pg.Pool({ connectionString: url, max: 1 });
 await admin.query(`create schema ${schema}`);
 const pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema},public` });
-await pool.query(await readFile('db/schema.sql', 'utf8'));
+const migrations = await loadMigrations();
+{ const c = await pool.connect(); try { await runMigrations(c, migrations.filter((m) => m.version === '001'), () => undefined); } finally { c.release(); } }
 const db: Db = { query: async <T>(t: string, p: unknown[] = []) => (await pool.query(t, p)).rows as T[] };
 const handle = createHandler(() => db, () => authConfigFromEnv({ APP_PIN: '135790', DATABASE_URL: url } as NodeJS.ProcessEnv));
 
@@ -71,7 +73,7 @@ try {
   check(!(await page.$('a[href="#usuarios"]')), 'ya no existe la sección Usuarios');
 
   // --- catálogo de Falabella: precios CMR/internet/normal y enlace directo ---
-  await pool.query(await readFile('db/seed-falabella.sql', 'utf8'));
+  { const c = await pool.connect(); try { await runMigrations(c, migrations, () => undefined); } finally { c.release(); } }
   await page.reload(); await page.waitForSelector('#view h1');
   await nav('catalogo');
   check((await text()).includes('42 televisores · 10 de audio'), 'catálogo cuenta TV y audio');
