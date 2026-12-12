@@ -156,3 +156,17 @@ video.cam{width:100%;border-radius:14px;background:#000;aspect-ratio:4/3;object-
 @media print{.side,.bottom,.top .row,#toasts{display:none!important}}
 .linkbtn{background:none;border:0;padding:0;color:#9ab0ff;font:inherit;cursor:pointer;text-decoration:underline}
 .inp.pin{letter-spacing:.4em;text-align:center;font-size:1.6rem}
+/* Precios de Falabella */
+.pwrap{display:flex;flex-direction:column;gap:4px}
+.prices{display:flex;flex-direction:column;align-items:flex-end;line-height:1.25}
+.pcmr{font-weight:800;color:var(--bad)} .pcmr.plain{color:inherit}
+.pint{font-size:.85rem;font-weight:600}
+.pnormal{font-size:.78rem;color:var(--muted)}
+.cmrtag{display:inline-block;background:var(--bad);color:#fff;font-size:.65rem;font-weight:800;padding:1px 5px;border-radius:4px;vertical-align:middle}
+.cmrtxt{color:var(--bad)}
+.dsc{color:var(--bad);font-weight:700}
+.flink{font-size:.82rem;font-weight:600;color:var(--blue2);text-decoration:none;align-self:flex-end;padding:2px 4px}
+.flink:hover{text-decoration:underline}
+.tbl .flink{display:inline-block;padding:2px 0}
+.pricechips{flex-wrap:wrap;gap:6px}
+.pcard .meta{align-items:center}

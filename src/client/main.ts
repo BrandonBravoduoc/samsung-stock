@@ -18,7 +18,7 @@ const ROUTES: Route[] = [
   { id: 'inicio', label: 'Inicio', icon: 'home', mobile: true },
   { id: 'inventario', label: 'Inventario', icon: 'box', mobile: true },
   { id: 'vender', label: 'Registrar venta', short: 'Vender', icon: 'cart', mobile: true, sell: true },
-  { id: 'catalogo', label: 'Catálogo de televisores', short: 'Catálogo', icon: 'tv', mobile: true },
+  { id: 'catalogo', label: 'Catálogo TV y audio', short: 'Catálogo', icon: 'tv', mobile: true },
   { id: 'diarias', label: 'Ventas diarias', icon: 'day' },
   { id: 'mensuales', label: 'Ventas mensuales', icon: 'month' },
   { id: 'metas', label: 'Metas', icon: 'goal' },
@@ -251,17 +251,18 @@ async function vInicio(host: HTMLElement, tk: number): Promise<void> {
 
 // ---------- filtros de catálogo / inventario ----------
 const techs = (): string[] => [...new Set(st.products.map((p) => p.technology).filter(Boolean))].sort();
-const sizes = (): number[] => [...new Set(st.products.map((p) => p.inches ?? 0))].sort((a, b) => (a || 1e9) - (b || 1e9));
+const sizes = (): number[] => [...new Set(st.products.filter((p) => p.category === 'tv').map((p) => p.inches ?? 0))].sort((a, b) => (a || 1e9) - (b || 1e9));
 function filterBar(prefix: 'cat' | 'inv', extra = ''): string {
   const f = (st.ui[prefix] ??= {});
-  return `<div class="filters"><div class="full"><input class="inp" id="${prefix}-q" placeholder="Buscar por código corto, modelo, nombre o UPC" value="${esc(f.q ?? '')}" inputmode="search" autocomplete="off"></div>
+  return `<div class="filters"><div class="full"><input class="inp" id="${prefix}-q" placeholder="Buscar por código, modelo, nombre o UPC" value="${esc(f.q ?? '')}" inputmode="search" autocomplete="off"></div>
+    <select class="inp" id="${prefix}-c"><option value="">TV y audio</option><option value="tv" ${f.category === 'tv' ? 'selected' : ''}>Solo televisores</option><option value="audio" ${f.category === 'audio' ? 'selected' : ''}>Solo audio</option></select>
     <select class="inp" id="${prefix}-i"><option value="">Todas las pulgadas</option>${sizes().map((i) => `<option value="${i}" ${String(f.inches) === String(i) ? 'selected' : ''}>${i ? i + ' pulgadas' : 'Sin pulgadas (revisar)'}</option>`).join('')}</select>
     <select class="inp" id="${prefix}-t"><option value="">Toda tecnología</option>${techs().map((t) => `<option ${f.tech === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
     <input class="inp" id="${prefix}-m" placeholder="Filtrar por modelo" value="${esc(f.model ?? '')}">${extra}</div>`;
 }
 function bindFilters(prefix: 'cat' | 'inv', redraw: () => void): void {
   const f = (st.ui[prefix] ??= {});
-  const map: Record<string, keyof S.ProductFilter> = { q: 'q', i: 'inches', t: 'tech', m: 'model', s: 'stock' };
+  const map: Record<string, keyof S.ProductFilter> = { q: 'q', c: 'category', i: 'inches', t: 'tech', m: 'model', s: 'stock' };
   for (const [s, k] of Object.entries(map)) {
     const el = $opt<HTMLInputElement | HTMLSelectElement>(`#${prefix}-${s}`);
     if (!el) continue;
@@ -271,14 +272,35 @@ function bindFilters(prefix: 'cat' | 'inv', redraw: () => void): void {
     });
   }
 }
+/** Televisores agrupados por pulgadas y, al final, un grupo con todo el audio. */
+function groupProducts(list: Product[]): { title: string; items: Product[] }[] {
+  const tv = S.groupByInches(list.filter((p) => p.category !== 'audio'))
+    .map((g) => ({ title: g.inches ? `${g.inches}"` : 'Sin pulgadas', items: g.items }));
+  const audio = list.filter((p) => p.category === 'audio')
+    .sort((a, b) => S.normText(a.name).localeCompare(S.normText(b.name)));
+  return audio.length ? tv.concat({ title: 'Audio', items: audio }) : tv;
+}
+
+// ---------- precios y enlace de Falabella ----------
+const falabellaLink = (p: Product, cls = 'flink'): string => p.falabella_url
+  ? `<a class="${cls}" href="${esc(p.falabella_url)}" target="_blank" rel="noopener noreferrer">Ver en Falabella ↗</a>` : '';
+/** Bloque compacto de precios: CMR (si hay), internet y normal tachado. */
+function pricesHTML(p: Product): string {
+  if (!p.price && !p.cmr_price) return '<b>—</b>';
+  const info = S.priceInfo(p);
+  return `<div class="prices">${p.cmr_price ? `<div class="pcmr"><span class="cmrtag">CMR</span> ${formatCLP(p.cmr_price)}</div>` : ''}
+    ${p.price ? `<div class="${p.cmr_price ? 'pint' : 'pcmr plain'}">${p.cmr_price ? 'Internet ' : ''}${formatCLP(p.price)}</div>` : ''}
+    ${p.normal_price && p.normal_price > (p.price || 0) ? `<div class="pnormal"><s>${formatCLP(p.normal_price)}</s>${info.discountPct ? ` <span class="dsc">-${info.discountPct}%</span>` : ''}</div>` : ''}</div>`;
+}
 
 // ---------- CATÁLOGO ----------
 async function vCatalogo(host: HTMLElement): Promise<void> {
-  host.innerHTML = head('Catálogo de televisores', `${st.products.length} productos`, '<button class="btn primary" id="np">+ Nuevo producto</button>') + filterBar('cat') + '<div id="catlist"></div>';
+  const tv = st.products.filter((p) => p.category !== 'audio').length;
+  host.innerHTML = head('Catálogo', `${tv} televisores · ${st.products.length - tv} de audio`, '<button class="btn primary" id="np">+ Nuevo producto</button>') + filterBar('cat') + '<div id="catlist"></div>';
   const draw = (): void => {
-    const groups = S.groupByInches(S.filterProducts(st.products, st.ui.cat));
+    const groups = groupProducts(S.filterProducts(st.products, st.ui.cat));
     $('#catlist').innerHTML = groups.length
-      ? groups.map((g) => `<section class="group"><h2><em>${g.inches ? g.inches + '"' : 'Sin pulgadas'}</em> <span class="muted small">${g.items.length} modelo${g.items.length > 1 ? 's' : ''}</span></h2><div class="plist">${g.items.map(pcard).join('')}</div></section>`).join('')
+      ? groups.map((g) => `<section class="group"><h2><em>${esc(g.title)}</em> <span class="muted small">${g.items.length} modelo${g.items.length > 1 ? 's' : ''}</span></h2><div class="plist">${g.items.map(pcard).join('')}</div></section>`).join('')
       : `<div class="empty card">${st.products.length ? 'Ningún producto coincide con la búsqueda.' : 'El catálogo está vacío. Agrega productos o impórtalos desde un CSV en Configuración.'}</div>`;
     $$('.pcard', host).forEach((b) => b.addEventListener('click', () => productModal(b.dataset.id ?? '')));
   };
@@ -286,9 +308,9 @@ async function vCatalogo(host: HTMLElement): Promise<void> {
   draw();
   $('#np').onclick = () => productForm();
 }
-const pcard = (p: Product): string => `<button class="pcard" data-id="${p.id}"><div class="row between"><span class="code">${esc(p.short_code)}</span><span>${stockBadge(p)}</span></div>
-  <div class="nm">${esc(p.name) || '<span class="muted">(sin nombre)</span>'}</div><div class="small muted">Modelo ${esc(p.model) || '—'} · UPC ${esc(p.upc) || '—'}</div>
-  <div class="meta"><span class="chip info">${esc(p.technology) || 'Sin tecnología'}</span><span class="chip info">${p.inches ? p.inches + '"' : '? pulg.'}</span>${p.needs_review ? '<span class="chip rev">Revisar datos</span>' : ''}<b style="margin-left:auto">${p.price ? formatCLP(p.price) : '—'}</b></div></button>`;
+const pcard = (p: Product): string => `<div class="pwrap"><button class="pcard" data-id="${p.id}"><div class="row between"><span class="code">${esc(p.short_code)}</span><span>${stockBadge(p)}</span></div>
+  <div class="nm">${esc(p.name) || '<span class="muted">(sin nombre)</span>'}</div><div class="small muted">Modelo ${esc(p.model) || '—'}${p.upc ? ' · UPC ' + esc(p.upc) : ''}</div>
+  <div class="meta"><span class="chip info">${esc(p.technology) || (p.category === 'audio' ? 'Audio' : 'Sin tecnología')}</span>${p.category === 'tv' ? `<span class="chip info">${p.inches ? p.inches + '"' : '? pulg.'}</span>` : ''}${p.needs_review ? '<span class="chip rev">Revisar datos</span>' : ''}<span style="margin-left:auto">${pricesHTML(p)}</span></div></button>${falabellaLink(p)}</div>`;
 
 function barcodeBlock(p: Product, big = false): string {
   if (!p.upc) return '<div class="warnbox">Este producto no tiene UPC registrado: no se puede generar código de barras.</div>';
@@ -311,14 +333,25 @@ function printBarcode(p: Product): void {
   w.document.close();
   setTimeout(() => { w.focus(); w.print(); setTimeout(() => f.remove(), 2000); }, 250);
 }
+function priceTable(p: Product): string {
+  const info = S.priceInfo(p);
+  const row = (label: string, v: string): string => `<div><div class="small muted">${label}</div><b>${v}</b></div>`;
+  return `<div class="grid g3">
+    ${row('Precio CMR', p.cmr_price ? `<span class="cmrtxt">${formatCLP(p.cmr_price)}</span>` : '—')}
+    ${row('Precio internet', p.price ? formatCLP(p.price) : '—')}
+    ${row('Precio normal', p.normal_price ? `<s>${formatCLP(p.normal_price)}</s>${info.discountPct ? ` <span class="dsc">-${info.discountPct}%</span>` : ''}` : '—')}</div>
+    <div class="small muted">${p.offer_until ? (info.expired ? `<span class="chip bajo">Oferta vencida el ${S.formatYmd(p.offer_until)}</span>` : `Oferta válida hasta el ${S.formatYmd(p.offer_until)}`) : ''}${p.seller ? `${p.offer_until ? ' · ' : ''}Vendido por ${esc(p.seller)}` : ''}${p.prices_checked_at ? ` · Precios revisados el ${S.formatYmd(p.prices_checked_at)}` : ''}</div>`;
+}
 function productModal(id: string): void {
   const p = byId(id);
   if (!p) return;
   modal(`${mHead(p.short_code)}<div class="mb stack">
     <div><h2>${esc(p.name) || '(sin nombre)'}</h2><div class="muted">Modelo ${esc(p.model) || '—'}</div></div>
     ${p.needs_review ? `<div class="warnbox">Datos pendientes de revisión manual${p.review_note ? ': ' + esc(p.review_note) : ''}</div>` : ''}
+    ${priceTable(p)}
+    ${p.falabella_url ? `<a class="btn" href="${esc(p.falabella_url)}" target="_blank" rel="noopener noreferrer">Ver este modelo en Falabella ↗</a>` : ''}
     <div class="grid g2"><div><div class="small muted">Código corto</div><b class="mono">${esc(p.short_code)}</b></div><div><div class="small muted">UPC</div><b class="mono">${esc(p.upc) || '—'}</b></div>
-      <div><div class="small muted">Pulgadas / Tecnología</div><b>${p.inches ? p.inches + '"' : '—'} · ${esc(p.technology) || '—'}</b></div><div><div class="small muted">Precio de lista</div><b>${p.price ? formatCLP(p.price) : '—'}</b></div>
+      <div><div class="small muted">${p.category === 'audio' ? 'Tipo' : 'Pulgadas / Tecnología'}</div><b>${p.category === 'audio' ? esc(p.technology) || 'Audio' : `${p.inches ? p.inches + '"' : '—'} · ${esc(p.technology) || '—'}`}</b></div>
       <div><div class="small muted">Stock disponible</div>${stockBadge(p)}</div><div><div class="small muted">Alerta de stock bajo desde</div><b>${p.low_stock_threshold} u.</b></div></div>
     <div><div class="small muted" style="margin-bottom:6px">Código de barras (generado desde el UPC)</div>${barcodeBlock(p)}</div></div>
     <div class="mf"><button class="btn danger" id="del">Eliminar</button><button class="btn" id="ed">Editar</button><button class="btn" id="mv">Mover stock</button>${p.upc && S.barcodeBits(p.upc) ? '<button class="btn" id="pr">Imprimir código</button>' : ''}<button class="btn primary" id="sl">Vender</button></div>`, {
@@ -337,17 +370,28 @@ function productModal(id: string): void {
     },
   });
 }
+const EMPTY_PRODUCT: ProductInput = {
+  short_code: '', name: '', model: '', upc: '', inches: null, technology: '', price: 0, low_stock_threshold: 2, needs_review: false, review_note: '',
+  category: 'tv', cmr_price: null, normal_price: null, offer_until: null, falabella_url: null, seller: '', prices_checked_at: null,
+};
 function productForm(p?: Product): void {
-  const v: ProductInput = p ?? { short_code: '', name: '', model: '', upc: '', inches: null, technology: '', price: 0, low_stock_threshold: 2, needs_review: false, review_note: '' };
+  const v: ProductInput = p ?? EMPTY_PRODUCT;
+  const money = (n: number | null): string => (n ? esc(String(n)) : '');
   modal(`${mHead(p ? 'Editar producto' : 'Nuevo producto')}<form id="pf"><div class="mb stack">
     <div class="grid g2"><div><label class="f">Código corto *</label><input class="inp mono" name="short_code" value="${esc(v.short_code)}" required inputmode="numeric"></div>
-    <div><label class="f">UPC (8, 12, 13 o 14 dígitos)</label><input class="inp mono" name="upc" value="${esc(v.upc ?? '')}" inputmode="numeric" maxlength="14"></div></div>
+    <div><label class="f">Categoría</label><select class="inp" name="category"><option value="tv" ${v.category === 'tv' ? 'selected' : ''}>Televisor</option><option value="audio" ${v.category === 'audio' ? 'selected' : ''}>Audio (barra, parlante)</option></select></div></div>
     <div><label class="f">Nombre completo</label><input class="inp" name="name" value="${esc(v.name)}"></div>
     <div class="grid g2"><div><label class="f">Modelo comercial</label><input class="inp" name="model" value="${esc(v.model)}"></div>
-    <div><label class="f">Tecnología</label><input class="inp" name="technology" list="techs" value="${esc(v.technology)}"><datalist id="techs">${[...new Set(['OLED', 'Neo QLED', 'QLED', 'Crystal UHD', 'Mini LED', 'The Frame', 'LED'].concat(techs()))].map((t) => `<option>${esc(t)}</option>`).join('')}</datalist></div></div>
-    <div class="grid g3"><div><label class="f">Pulgadas</label><input class="inp" name="inches" value="${esc(v.inches ?? '')}" inputmode="numeric"></div>
-    <div><label class="f">Precio de lista (CLP)</label><input class="inp" name="price" value="${v.price ? esc(String(v.price)) : ''}" inputmode="numeric"></div>
+    <div><label class="f">UPC (8, 12, 13 o 14 dígitos)</label><input class="inp mono" name="upc" value="${esc(v.upc ?? '')}" inputmode="numeric" maxlength="14"></div></div>
+    <div class="grid g3"><div><label class="f">Tecnología / tipo</label><input class="inp" name="technology" list="techs" value="${esc(v.technology)}"><datalist id="techs">${[...new Set(['OLED', 'Neo QLED', 'QLED', 'Crystal UHD', 'Mini LED', 'Micro RGB', 'The Frame', 'Soundbar', 'Parlante'].concat(techs()))].map((t) => `<option>${esc(t)}</option>`).join('')}</datalist></div>
+    <div><label class="f">Pulgadas</label><input class="inp" name="inches" value="${esc(v.inches ?? '')}" inputmode="numeric"></div>
     <div><label class="f">Alerta stock bajo (≤)</label><input class="inp" name="low" value="${v.low_stock_threshold}" inputmode="numeric"></div></div>
+    <div class="grid g3"><div><label class="f">Precio CMR</label><input class="inp" name="cmr" value="${money(v.cmr_price)}" inputmode="numeric" placeholder="Opcional"></div>
+    <div><label class="f">Precio internet *</label><input class="inp" name="price" value="${money(v.price)}" inputmode="numeric"></div>
+    <div><label class="f">Precio normal</label><input class="inp" name="normal" value="${money(v.normal_price)}" inputmode="numeric" placeholder="El tachado"></div></div>
+    <div class="grid g2"><div><label class="f">Oferta válida hasta</label><input class="inp" type="date" name="until" value="${esc(v.offer_until ?? '')}"></div>
+    <div><label class="f">Vendido por</label><input class="inp" name="seller" list="sellersF" value="${esc(v.seller)}"><datalist id="sellersF"><option>Falabella</option><option>Samsung</option></datalist></div></div>
+    <div><label class="f">Enlace al producto en Falabella</label><input class="inp" name="url" type="url" value="${esc(v.falabella_url ?? '')}" placeholder="https://www.falabella.com/falabella-cl/product/..."></div>
     ${p ? '' : '<div><label class="f">Stock inicial (opcional)</label><input class="inp" name="stock0" inputmode="numeric" value=""></div>'}
     <label class="row"><input type="checkbox" name="rev" ${v.needs_review ? 'checked' : ''}> Marcar para revisión manual</label>
     <div><label class="f">Nota de revisión</label><input class="inp" name="note" value="${esc(v.review_note)}"></div><div id="pfe"></div></div>
@@ -362,10 +406,17 @@ function productForm(p?: Product): void {
         if (upc && !S.isSupportedUPC(upc)) return err('El UPC debe tener 8, 12, 13 o 14 dígitos numéricos.');
         const inches = g('inches') ? parseInt(g('inches'), 10) : null;
         if (g('inches') && !(inches && inches > 0)) return err('Pulgadas no válidas.');
+        const url = g('url');
+        if (url && !S.isFalabellaUrl(url)) return err('El enlace debe empezar con https://www.falabella.com/');
+        const pricesChanged = !p || parseCLP(g('price')) !== p.price || (parseCLP(g('cmr')) || null) !== p.cmr_price || (parseCLP(g('normal')) || null) !== p.normal_price;
         const row: ProductInput = {
           short_code: g('short_code'), name: g('name'), model: g('model'), upc: upc || null, inches, technology: g('technology'),
           price: parseCLP(g('price')), low_stock_threshold: Math.max(0, parseInt(g('low'), 10) || 0),
           needs_review: f.get('rev') === 'on', review_note: g('note'),
+          category: g('category') === 'audio' ? 'audio' : 'tv',
+          cmr_price: parseCLP(g('cmr')) || null, normal_price: parseCLP(g('normal')) || null,
+          offer_until: g('until') || null, falabella_url: url || null, seller: g('seller'),
+          prices_checked_at: pricesChanged ? todayChile() : (p?.prices_checked_at ?? null),
         };
         if (upc && !S.validCheckDigit(upc) && !(await confirmBox('UPC sospechoso', 'El dígito verificador de este UPC no coincide. Puede haber un error de digitación. ¿Guardar de todos modos?', 'Guardar igual'))) return;
         await guard($<HTMLButtonElement>('button[type=submit]', d), async () => {
@@ -407,9 +458,9 @@ async function vInventario(host: HTMLElement): Promise<void> {
     <div class="card kpi"><div class="l">Sin stock</div><div class="v" style="color:var(--bad)">${sin}</div></div><div class="card kpi"><div class="l">Stock bajo</div><div class="v" style="color:var(--warn)">${bajo}</div></div></div>` +
     filterBar('inv', `<select class="inp" id="inv-s"><option value="">Todo el stock</option><option value="sin" ${inv.stock === 'sin' ? 'selected' : ''}>Solo sin stock</option><option value="bajo" ${inv.stock === 'bajo' ? 'selected' : ''}>Solo stock bajo</option></select>`) + '<div id="invlist"></div>';
   const draw = (): void => {
-    const groups = S.groupByInches(S.filterProducts(st.products, st.ui.inv));
-    $('#invlist').innerHTML = groups.length ? groups.map((g) => `<section class="group"><h2><em>${g.inches ? g.inches + '"' : 'Sin pulgadas'}</em></h2><div class="card scroll" style="padding:4px 8px"><table class="tbl"><thead><tr><th>Código</th><th>Televisor</th><th>Tecnología</th><th>Stock</th><th></th></tr></thead><tbody>${g.items.map((p) =>
-      `<tr><td class="mono"><b>${esc(p.short_code)}</b></td><td><a href="#" data-p="${p.id}" style="color:inherit;text-decoration:none"><b>${esc(p.model) || '—'}</b><div class="small muted">${esc(p.name)}</div></a></td><td>${esc(p.technology) || '—'}</td><td class="nowrap">${stockBadge(p)}</td><td class="right nowrap"><button class="btn sm" data-mv="${p.id}">Mover stock</button></td></tr>`).join('')}</tbody></table></div></section>`).join('') : '<div class="empty card">Sin resultados.</div>';
+    const groups = groupProducts(S.filterProducts(st.products, st.ui.inv));
+    $('#invlist').innerHTML = groups.length ? groups.map((g) => `<section class="group"><h2><em>${esc(g.title)}</em></h2><div class="card scroll" style="padding:4px 8px"><table class="tbl"><thead><tr><th>Código</th><th>Producto</th><th>Tecnología</th><th class="right">Precio</th><th>Stock</th><th></th></tr></thead><tbody>${g.items.map((p) =>
+      `<tr><td class="mono"><b>${esc(p.short_code)}</b></td><td><a href="#" data-p="${p.id}" style="color:inherit;text-decoration:none"><b>${esc(p.model) || '—'}</b><div class="small muted">${esc(p.name)}</div></a>${falabellaLink(p, 'flink small')}</td><td>${esc(p.technology) || '—'}</td><td class="right nowrap">${pricesHTML(p)}</td><td class="nowrap">${stockBadge(p)}</td><td class="right nowrap"><button class="btn sm" data-mv="${p.id}">Mover stock</button></td></tr>`).join('')}</tbody></table></div></section>`).join('') : '<div class="empty card">Sin resultados.</div>';
     $$('[data-p]', host).forEach((a) => { a.onclick = (e) => { e.preventDefault(); productModal(a.dataset.p ?? ''); }; });
     $$('[data-mv]', host).forEach((b) => { b.onclick = () => { const p = byId(b.dataset.mv ?? ''); if (p) stockForm(p); }; });
   };
@@ -457,6 +508,7 @@ function salePanel(): void {
   host.innerHTML = `<div class="card stack"><div class="row between"><div><span class="mono" style="font-size:1.3rem;font-weight:800;color:var(--blue)">${esc(p.short_code)}</span><div style="font-weight:700">${esc(p.name) || '(sin nombre)'}</div><div class="muted small">Modelo ${esc(p.model) || '—'} · ${p.inches ? p.inches + '"' : ''} ${esc(p.technology)}</div></div><div class="right"><div class="small muted">Stock disponible</div><div id="sstock">${stockBadge(p)}</div></div></div>
     <div class="row"><div><div class="small muted">UPC</div><b class="mono">${esc(p.upc) || '— sin UPC'}</b></div>${p.upc && S.barcodeBits(p.upc) ? `<div style="margin-left:auto">${barcodeBlock(p)}</div>` : ''}</div>
     ${p.stock <= 0 ? '<div class="errbox">Sin stock disponible. Si igual necesitas registrar la venta, se te pedirá confirmar la excepción.</div>' : ''}
+    ${p.price || p.cmr_price ? `<div class="row pricechips">${p.cmr_price ? `<button type="button" class="btn sm" data-price="${p.cmr_price}"><span class="cmrtag">CMR</span> ${formatCLP(p.cmr_price)}</button>` : ''}${p.price ? `<button type="button" class="btn sm" data-price="${p.price}">Internet ${formatCLP(p.price)}</button>` : ''}${p.normal_price ? `<button type="button" class="btn sm" data-price="${p.normal_price}">Normal ${formatCLP(p.normal_price)}</button>` : ''}${falabellaLink(p, 'flink small')}</div>${p.offer_until && S.priceInfo(p).expired ? `<div class="warnbox">La oferta registrada venció el ${S.formatYmd(p.offer_until)}. Revisa el precio en Falabella.</div>` : ''}` : ''}
     <div class="grid g2"><div><label class="f">Precio de venta unitario (CLP)</label><input class="inp lg" id="sp" inputmode="numeric" value="${price0 ? parseCLP(price0).toLocaleString('es-CL') : ''}" placeholder="$0" autocomplete="off"></div>
     <div><label class="f">Cantidad</label><div class="stepper"><button type="button" id="qm">−</button><input class="inp lg" id="sqty" inputmode="numeric" value="${qty0}"><button type="button" id="qp">+</button></div></div></div>
     <div><label class="f">Vendedor (opcional, se recuerda en este dispositivo)</label><input class="inp" id="sseller" list="sellers" value="${esc(getSeller())}" autocomplete="off" maxlength="80"><datalist id="sellers">${st.sellers.map((s) => `<option>${esc(s)}</option>`).join('')}</datalist></div>
@@ -466,6 +518,7 @@ function salePanel(): void {
   const calc = (): void => { $('#stotal').textContent = formatCLP(parseCLP(sp.value) * (parseInt(sq.value, 10) || 0)); };
   sp.addEventListener('input', () => { const n = parseCLP(sp.value); sp.value = n ? n.toLocaleString('es-CL') : ''; calc(); });
   sq.addEventListener('input', () => { sq.value = sq.value.replace(/\D/g, ''); calc(); });
+  $$<HTMLButtonElement>('[data-price]', host).forEach((b) => { b.onclick = () => { sp.value = Number(b.dataset.price).toLocaleString('es-CL'); calc(); sq.focus(); }; });
   $('#qm').onclick = () => { sq.value = String(Math.max(1, (parseInt(sq.value, 10) || 1) - 1)); calc(); };
   $('#qp').onclick = () => { sq.value = String((parseInt(sq.value, 10) || 0) + 1); calc(); };
   $('#scancel').onclick = () => { st.sale = null; salePanel(); $opt('#sq')?.focus(); };

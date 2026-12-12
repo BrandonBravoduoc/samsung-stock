@@ -4,7 +4,8 @@ import * as SS from '../src/shared/lib.js';
 import type { Product } from '../src/shared/types.js';
 
 const prod = (p: Partial<Product>): Product => ({ id: '', short_code: '', name: '', model: '', upc: null, inches: null, technology: '', price: 0,
-  low_stock_threshold: 2, needs_review: false, review_note: '', active: true, stock: 0, created_at: '', updated_at: '', ...p });
+  low_stock_threshold: 2, needs_review: false, review_note: '', active: true, stock: 0, created_at: '', updated_at: '',
+  category: 'tv', cmr_price: null, normal_price: null, offer_until: null, falabella_url: null, seller: '', prices_checked_at: null, ...p });
 
 test('CLP formato local', () => {
   assert.equal(SS.formatCLP(1299990).replace(/\s/g, ' '), '$1.299.990');
@@ -118,3 +119,31 @@ test('CSV: exportar con separador ; y comillas, e importar sin inventar datos', 
 });
 
 test('HTML escapado', () => assert.equal(SS.esc('<img onerror="x">'), '&lt;img onerror=&quot;x&quot;&gt;'));
+
+test('Precios de Falabella: mejor precio, descuento y oferta vencida', () => {
+  const i = SS.priceInfo({ price: 249990, cmr_price: 239990, normal_price: 499990, offer_until: '2026-12-14' }, '2026-12-12');
+  assert.equal(i.best, 239990); assert.equal(i.discountPct, 52); assert.equal(i.expired, false);
+  assert.equal(SS.priceInfo({ price: 100, cmr_price: null, normal_price: null, offer_until: '2026-12-01' }, '2026-12-12').expired, true);
+  assert.equal(SS.priceInfo({ price: 100, cmr_price: null, normal_price: 90, offer_until: null }).discountPct, 0);
+  assert.equal(SS.formatYmd('2026-12-15'), '15/12/2026');
+  assert.equal(SS.parseDate('15/12/2026'), '2026-12-15'); assert.equal(SS.parseDate('2026-12-15'), '2026-12-15'); assert.equal(SS.parseDate('mañana'), null);
+  assert.ok(SS.isFalabellaUrl('https://www.falabella.com/falabella-cl/product/80758957'));
+  assert.ok(!SS.isFalabellaUrl('https://falabella.evil.com/x'));
+});
+
+test('Importar CSV con precios CMR, categoría audio y enlace', () => {
+  const imp = SS.parseCatalogCSV('codigo_corto;nombre;modelo;upc;pulgadas;tecnologia;precio;stock_inicial;categoria;precio_cmr;precio_normal;oferta_hasta;url_falabella;vendedor\r\n' +
+    '80746918;Soundbar HW-QS700F;HW-QS700FZS;;;Soundbar;249.990;;audio;239.990;499.990;14/12/2026;https://www.falabella.com/falabella-cl/product/80746918;Falabella\r\n' +
+    '1;TV;M;036000291452;55;OLED;100;;;;;;http://otro.cl;');
+  const a = imp.items[0], b = imp.items[1];
+  assert.equal(a?.category, 'audio'); assert.equal(a?.cmr_price, 239990); assert.equal(a?.normal_price, 499990);
+  assert.equal(a?.offer_until, '2026-12-14'); assert.equal(a?.seller, 'Falabella');
+  assert.ok(!a?.review_note.includes('pulgadas'), 'al audio no se le piden pulgadas');
+  assert.equal(b?.category, 'tv'); assert.equal(b?.falabella_url, null); assert.match(b?.review_note ?? '', /enlace/);
+});
+
+test('Filtro por categoría', () => {
+  const ps = [prod({ id: 'a', category: 'tv' }), prod({ id: 'b', category: 'audio' })];
+  assert.deepEqual(SS.filterProducts(ps, { category: 'audio' }).map((p) => p.id), ['b']);
+  assert.equal(SS.filterProducts(ps, {}).length, 2);
+});

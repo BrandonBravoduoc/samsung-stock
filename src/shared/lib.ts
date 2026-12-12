@@ -73,7 +73,7 @@ export const computeStock = (m: { inicial?: number; entradas?: number; salidas?:
   (m.inicial ?? 0) + (m.entradas ?? 0) - (m.salidas ?? 0) - (m.ventas ?? 0);
 
 // ---------- Búsqueda y agrupación ----------
-type Searchable = Pick<Product, 'id' | 'short_code' | 'model' | 'name' | 'upc' | 'inches' | 'technology' | 'stock' | 'low_stock_threshold'>;
+type Searchable = Pick<Product, 'id' | 'short_code' | 'model' | 'name' | 'upc' | 'inches' | 'technology' | 'stock' | 'low_stock_threshold'> & { category?: Product['category'] };
 type Groupable = Pick<Product, 'model' | 'name' | 'inches'>;
 
 export const normText = (s: unknown): string =>
@@ -94,11 +94,12 @@ export function groupByInches<T extends Groupable>(products: T[]): { inches: num
     }));
 }
 
-export interface ProductFilter { q?: string; tech?: string; model?: string; inches?: string; stock?: '' | 'sin' | 'bajo' }
+export interface ProductFilter { q?: string; tech?: string; model?: string; inches?: string; stock?: '' | 'sin' | 'bajo'; category?: '' | 'tv' | 'audio' }
 export function filterProducts<T extends Searchable>(products: T[], f: ProductFilter = {}): T[] {
-  const { q = '', tech = '', model = '', inches = '', stock = '' } = f;
+  const { q = '', tech = '', model = '', inches = '', stock = '', category = '' } = f;
   const nq = normText(q), nm = normText(model);
   return products.filter((p) => {
+    if (category && (p.category ?? 'tv') !== category) return false;
     if (tech && p.technology !== tech) return false;
     if (inches !== '' && String(p.inches ?? 0) !== String(inches)) return false;
     if (nm && !normText(p.model).includes(nm)) return false;
@@ -204,6 +205,28 @@ export function barcodeSVG(code: string | null | undefined, { height = 70, modul
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${height + th}" width="${w}" height="${height + th}" role="img" aria-label="Código de barras ${b.type} ${code}"><rect width="${w}" height="${height + th}" fill="#fff"/><g fill="#000">${rects}</g>${label}</svg>`;
 }
 
+// ---------- Precios de Falabella ----------
+export interface PriceInfo {
+  /** Precio más bajo disponible (con CMR si existe). */
+  best: number;
+  /** Descuento del mejor precio frente al precio normal, en % entero (0 si no hay). */
+  discountPct: number;
+  /** La oferta ya venció (offer_until es anterior a hoy en Chile). */
+  expired: boolean;
+}
+export function priceInfo(p: Pick<Product, 'price' | 'cmr_price' | 'normal_price' | 'offer_until'>, today = todayChile()): PriceInfo {
+  const candidates = [p.price, p.cmr_price].filter((x): x is number => !!x && x > 0);
+  const best = candidates.length ? Math.min(...candidates) : 0;
+  const discountPct = p.normal_price && best && best < p.normal_price ? Math.round((1 - best / p.normal_price) * 100) : 0;
+  return { best, discountPct, expired: !!p.offer_until && p.offer_until < today };
+}
+/** "2026-12-15" -> "15/12/2026" */
+export const formatYmd = (ymd: string | null | undefined): string => {
+  if (!ymd) return '';
+  const [y, m, d] = ymd.split('-');
+  return `${d}/${m}/${y}`;
+};
+
 // ---------- Estadísticas ----------
 export function rankModels<T extends Pick<ModelStat, 'units' | 'total'>>(rows: T[], n = 5): T[] {
   return rows.slice().sort((a, b) => b.units - a.units || b.total - a.total).slice(0, n);
@@ -263,7 +286,20 @@ export function parseCSV(textIn: string): string[][] {
   return rows.filter((r) => r.some((x) => x.trim() !== ''));
 }
 
-export const CATALOG_COLS = ['codigo_corto', 'nombre', 'modelo', 'upc', 'pulgadas', 'tecnologia', 'precio', 'stock_inicial'] as const;
+export const CATALOG_COLS = ['codigo_corto', 'nombre', 'modelo', 'upc', 'pulgadas', 'tecnologia', 'precio', 'stock_inicial',
+  'categoria', 'precio_cmr', 'precio_normal', 'oferta_hasta', 'url_falabella', 'vendedor'] as const;
+
+/** Acepta "15/12/2026" o "2026-12-15" y devuelve AAAA-MM-DD (o null si no es una fecha válida). */
+export function parseDate(s: string): string | null {
+  const t = s.trim();
+  let m = t.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) return t;
+  m = t.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (!m) return null;
+  const [, d, mo, y] = m;
+  return `${y}-${pad(Number(mo))}-${pad(Number(d))}`;
+}
+export const isFalabellaUrl = (u: string | null | undefined): boolean => /^https:\/\/www\.falabella\.com\//.test(u ?? '');
 type CatalogCol = (typeof CATALOG_COLS)[number];
 
 /** Importa catálogo: NUNCA completa datos faltantes; los marca para revisión manual. */
@@ -290,7 +326,12 @@ export function parseCatalogCSV(text: string): { items: CatalogItem[]; errors: s
     if (!upc) notes.push('falta UPC');
     else if (!isSupportedUPC(upc)) notes.push('UPC con formato no válido');
     else if (!validCheckDigit(upc)) notes.push('dígito verificador del UPC no coincide');
-    if (!inchesRaw) notes.push('faltan pulgadas');
+    const category = /audio|barra|soundbar|parlante/i.test(g('categoria')) ? 'audio' : 'tv';
+    if (!inchesRaw && category === 'tv') notes.push('faltan pulgadas');
+    const url = g('url_falabella');
+    if (url && !isFalabellaUrl(url)) notes.push('enlace de Falabella no válido');
+    const offerRaw = g('oferta_hasta'), offer = offerRaw ? parseDate(offerRaw) : null;
+    if (offerRaw && !offer) notes.push('fecha de oferta no válida');
     if (!g('tecnologia')) notes.push('falta tecnología');
     const stockRaw = g('stock_inicial').replace(/[^\d]/g, '');
     items.push({
@@ -299,6 +340,13 @@ export function parseCatalogCSV(text: string): { items: CatalogItem[]; errors: s
       inches: inchesRaw ? parseInt(inchesRaw, 10) : null,
       technology: g('tecnologia'), price: parseCLP(g('precio')),
       low_stock_threshold: 2,
+      category,
+      cmr_price: parseCLP(g('precio_cmr')) || null,
+      normal_price: parseCLP(g('precio_normal')) || null,
+      offer_until: offer,
+      falabella_url: url && isFalabellaUrl(url) ? url : null,
+      seller: g('vendedor'),
+      prices_checked_at: null,
       initial_stock: stockRaw ? parseInt(stockRaw, 10) : 0,
       needs_review: notes.length > 0, review_note: notes.join('; '),
     });

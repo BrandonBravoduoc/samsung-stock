@@ -28,7 +28,8 @@ samsung-stock/
 │   ├── shared/lib.ts     ← lógica pura: CLP, fechas Chile, códigos de barras, CSV
 │   └── client/           ← la app del navegador (main.ts, ui.ts, scanner.ts, api.ts)
 ├── public/               ← index.html, styles.css (app.js se genera al compilar)
-├── db/schema.sql         ← tablas y funciones de la base (se ejecuta una vez en Neon)
+├── db/schema.sql         ← tablas y funciones de la base (se ejecuta en Neon)
+├── db/seed-falabella.sql ← 52 modelos Samsung de Falabella con precios y enlaces
 ├── scripts/dev-server.ts ← servidor local para desarrollo
 └── tests/                ← pruebas
 ```
@@ -74,11 +75,22 @@ TypeScript, pruebas unitarias, build, pruebas de base de datos contra un Postgre
 
 **Volver atrás:** Vercel → *Deployments* → elige la versión anterior → **Instant Rollback**.
 
-### 4 · Primer uso
+### 4 · Cargar el catálogo Samsung de Falabella
+`db/seed-falabella.sql` trae **52 modelos Samsung** (42 televisores y 10 de audio) tomados de falabella.com el 12/12/2026. Solo incluye productos vendidos por **Falabella** o por la **tienda oficial Samsung** en Falabella; quedaron fuera los revendedores externos y los accesorios.
+
+Cada modelo trae: código Falabella (código corto), nombre, modelo, pulgadas, tecnología, **precio CMR** (si tiene), **precio internet**, **precio normal** (el tachado), fecha hasta la que rige la oferta, quién lo vende y el **enlace directo** a su página en Falabella.
+
+Para cargarlo: Neon → **SQL Editor** → pega todo `db/seed-falabella.sql` → **Run** (después de `schema.sql`).
+- Se puede ejecutar de nuevo para actualizar precios: no toca el stock ni el UPC.
+- El stock parte en 0: cárgalo en **Inventario → Mover stock → Stock inicial**.
+- Falabella no publica el UPC, así que los modelos vienen sin código de barras; agrégalo en **Editar** si lo necesitas para escanear.
+- Las ofertas cambian seguido. Cuando la fecha de una oferta pasa, la app lo avisa al vender; corrige el precio en **Editar**.
+
+### 5 · Primer uso
 1. Abre el enlace e ingresa el PIN.
 2. En **Configuración**, escribe tu nombre de vendedor (opcional; se guarda solo en ese dispositivo y aparece en tus ventas).
 3. En **Metas**, define la meta diaria y mensual.
-4. Carga los televisores: **Catálogo → + Nuevo producto**, o **Configuración → Importar catálogo desde CSV** (columnas `codigo_corto; nombre; modelo; upc; pulgadas; tecnologia; precio; stock_inicial`).
+4. Para agregar más productos: **Catálogo → + Nuevo producto**, o **Configuración → Importar catálogo desde CSV**. Columnas: `codigo_corto; nombre; modelo; upc; pulgadas; tecnologia; precio; stock_inicial` y, opcionales, `categoria` (tv/audio), `precio_cmr`, `precio_normal`, `oferta_hasta`, `url_falabella`, `vendedor`. `precio` es el precio internet.
 
 ### Cambiar el PIN
 Cambia `APP_PIN` en Vercel y vuelve a publicar (**Deployments → ⋯ → Redeploy**). Todas las sesiones abiertas se cierran y hay que entrar con el PIN nuevo.
@@ -110,11 +122,11 @@ Si `DATABASE_URL` apunta a `localhost`, usa tu PostgreSQL local; si no, usa Neon
 
 ```bash
 npm run typecheck           # TypeScript estricto, sin errores
-npm test                    # lógica + PIN/sesión + API (sin base de datos): 20 pruebas
+npm test                    # lógica + PIN/sesión + API (sin base de datos): 23 pruebas
 
 # Con una base de pruebas (PostgreSQL local o una rama de Neon, conexión SIN "-pooler"):
-TEST_DATABASE_URL=postgresql://... npm run test:db        # API + reglas SQL: 8 grupos
-TEST_DATABASE_URL=postgresql://... npm run test:browser   # Chromium real: 35 verificaciones
+TEST_DATABASE_URL=postgresql://... npm run test:db        # API + reglas SQL: 10 grupos
+TEST_DATABASE_URL=postgresql://... npm run test:browser   # Chromium real: 45 verificaciones
 ```
 
 Las pruebas de base crean un esquema temporal y lo borran al final; no tocan tus datos.

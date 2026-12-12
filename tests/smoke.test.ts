@@ -70,6 +70,31 @@ try {
   }
   check(!(await page.$('a[href="#usuarios"]')), 'ya no existe la sección Usuarios');
 
+  // --- catálogo de Falabella: precios CMR/internet/normal y enlace directo ---
+  await pool.query(await readFile('db/seed-falabella.sql', 'utf8'));
+  await page.reload(); await page.waitForSelector('#view h1');
+  await nav('catalogo');
+  check((await text()).includes('42 televisores · 10 de audio'), 'catálogo cuenta TV y audio');
+  check((await page.$$eval('.group h2 em', (els) => els.map((e) => e.textContent))).includes('Audio'), 'el audio va en su propio grupo');
+  const link = await page.getAttribute('.pcard[data-id] ~ a.flink', 'href');
+  check(!!link && link.startsWith('https://www.falabella.com/falabella-cl/product/'), `tarjeta con enlace a Falabella (${link})`);
+  check((await page.getAttribute('.pcard[data-id] ~ a.flink', 'target')) === '_blank', 'el enlace abre en otra pestaña');
+  await page.fill('#cat-q', '80758963'); await page.waitForTimeout(200);
+  const card = await text('#catlist');
+  check(card.includes('CMR') && card.includes('849.990') && card.includes('869.990') && card.includes('1.599.990'), 'tarjeta muestra precio CMR, internet y normal');
+  await page.click('.pcard'); await page.waitForSelector('dialog[open]');
+  const dlg = await text('dialog[open]');
+  check(dlg.includes('Precio CMR') && dlg.includes('Oferta válida hasta el 15/12/2026') && dlg.includes('Vendido por Falabella'), 'ficha muestra precios, vigencia y vendedor');
+  check((await page.getAttribute('dialog[open] a[href*="falabella.com"]', 'href')) === 'https://www.falabella.com/falabella-cl/product/80758963', 'ficha con enlace directo al modelo');
+  await page.click('dialog[open] [data-close]'); await page.fill('#cat-q', '');
+  await nav('vender'); await page.fill('#sq', '80758963'); await page.press('#sq', 'Enter'); await page.waitForSelector('#sp');
+  check((await page.inputValue('#sp')) === '869.990', 'la venta parte con el precio internet');
+  await page.click('[data-price="849990"]');
+  check((await page.inputValue('#sp')) === '849.990', 'un toque cambia al precio CMR');
+  await page.click('#scancel');
+  await nav('inventario');
+  check((await page.$$('#invlist a.flink')).length === 52, 'inventario con enlace a Falabella en cada modelo');
+
   // --- crear producto desde la UI ---
   await nav('catalogo'); await page.click('#np'); await page.waitForSelector('#pf');
   await page.fill('[name=short_code]', 'TEST001'); await page.fill('[name=upc]', '036000291452'); await page.fill('[name=name]', 'TV de prueba 55 QLED');

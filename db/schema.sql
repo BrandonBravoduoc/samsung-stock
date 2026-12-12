@@ -23,12 +23,41 @@ create table if not exists products (
   technology          text not null default '',
   price               numeric(12,0) not null default 0 check (price >= 0),
   low_stock_threshold int  not null default 2 check (low_stock_threshold >= 0),
+  category            text not null default 'tv',  -- 'tv' o 'audio'
+  cmr_price           numeric(12,0),               -- precio con tarjeta CMR (oferta)
+  normal_price        numeric(12,0),               -- precio normal (el tachado)
+  offer_until         date,                        -- vigencia de la oferta
+  falabella_url       text,                        -- enlace directo al producto en falabella.com
+  seller              text not null default '',    -- quién lo vende en Falabella (Falabella / Samsung)
+  prices_checked_at   date,                        -- cuándo se revisaron los precios
   needs_review        boolean not null default false,
   review_note         text not null default '',
   active              boolean not null default true,
   created_at          timestamptz not null default now(),
   updated_at          timestamptz not null default now()
 );
+-- Columnas agregadas después de la primera versión (no hacen nada si ya existen)
+-- y sus reglas. Así el mismo archivo sirve para bases nuevas y antiguas.
+alter table products add column if not exists category text not null default 'tv';
+alter table products add column if not exists cmr_price numeric(12,0);
+alter table products add column if not exists normal_price numeric(12,0);
+alter table products add column if not exists offer_until date;
+alter table products add column if not exists falabella_url text;
+alter table products add column if not exists seller text not null default '';
+alter table products add column if not exists prices_checked_at date;
+do $$ begin
+  alter table products add constraint products_category_ck check (category in ('tv','audio'));
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter table products add constraint products_cmr_price_ck check (cmr_price is null or cmr_price > 0);
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter table products add constraint products_normal_price_ck check (normal_price is null or normal_price > 0);
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter table products add constraint products_falabella_url_ck check (falabella_url is null or falabella_url ~ '^https://www\.falabella\.com/');
+exception when duplicate_object then null; end $$;
+
 create unique index if not exists products_short_code_uq on products (lower(btrim(short_code))) where active;
 create unique index if not exists products_upc_uq on products (upc) where active and upc is not null;
 create index if not exists products_inches_idx on products (inches, model);
@@ -55,7 +84,9 @@ create table if not exists stock_movements (
 create index if not exists stock_movements_product_idx on stock_movements (product_id);
 create index if not exists stock_movements_created_idx on stock_movements (created_at desc);
 
-create or replace view products_stock as
+-- La vista se recrea para incluir las columnas nuevas de products.
+drop view if exists products_stock;
+create view products_stock as
   select p.*, coalesce((select sum(m.qty) from stock_movements m where m.product_id = p.id), 0)::int as stock
   from products p;
 

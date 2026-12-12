@@ -3,6 +3,7 @@
 export type MovementKind = 'inicial' | 'entrada' | 'salida' | 'venta' | 'anulacion_venta';
 export type ManualMovementKind = 'inicial' | 'entrada' | 'salida';
 export type SaleStatus = 'activa' | 'anulada';
+export type Category = 'tv' | 'audio';
 
 /** Datos editables de un producto (lo que se envía al crear o editar). */
 export interface ProductInput {
@@ -16,6 +17,19 @@ export interface ProductInput {
   low_stock_threshold: number;
   needs_review: boolean;
   review_note: string;
+  category: Category;
+  /** Precio con tarjeta CMR (oferta). */
+  cmr_price: number | null;
+  /** Precio normal, el que Falabella muestra tachado. */
+  normal_price: number | null;
+  /** Fecha AAAA-MM-DD hasta la que rige la oferta. */
+  offer_until: string | null;
+  /** Enlace directo al producto en falabella.com. */
+  falabella_url: string | null;
+  /** Quién lo vende en Falabella (Falabella / Samsung). */
+  seller: string;
+  /** Fecha AAAA-MM-DD en que se revisaron los precios. */
+  prices_checked_at: string | null;
 }
 
 /** Producto tal como lo devuelve la vista products_stock. */

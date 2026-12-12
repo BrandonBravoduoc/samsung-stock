@@ -39,7 +39,10 @@ const stockOf = async (id: string): Promise<number> => (await rpc('core', {})).p
 const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Santiago' }).format(new Date());
 const tok = (): string => crypto.randomUUID();
 
-const base = { name: 'TV de prueba', model: 'QN55TEST', technology: 'QLED', low_stock_threshold: 2, needs_review: false, review_note: '' };
+const base = {
+  name: 'TV de prueba', model: 'QN55TEST', technology: 'QLED', low_stock_threshold: 2, needs_review: false, review_note: '',
+  category: 'tv' as const, cmr_price: null, normal_price: null, offer_until: null, falabella_url: null, seller: '', prices_checked_at: null,
+};
 let p1 = '', p2 = '';
 
 before(async () => {
@@ -128,6 +131,34 @@ test('Estadísticas, filtros de ventas e historial', async () => {
   const audit = await rpc('audit', { from: today, to: today });
   assert.ok(audit.length >= 10);
   assert.ok(audit.some((a) => a.action === 'venta_anulada'));
+});
+
+test('Producto con precios de Falabella: guarda CMR, normal, oferta y enlace', async () => {
+  const product = { ...base, short_code: 'FAL1', upc: null, inches: null, price: 249990, category: 'audio' as const, technology: 'Soundbar',
+    cmr_price: 239990, normal_price: 499990, offer_until: '2026-12-14', falabella_url: 'https://www.falabella.com/falabella-cl/product/80746918',
+    seller: 'Falabella', prices_checked_at: '2026-12-12' };
+  const { id } = await rpc('createProduct', { product });
+  const p = (await rpc('core', {})).products.find((x) => x.id === id) as Product;
+  assert.equal(p.cmr_price, 239990); assert.equal(p.normal_price, 499990); assert.equal(p.offer_until, '2026-12-14');
+  assert.equal(p.falabella_url, product.falabella_url); assert.equal(p.category, 'audio'); assert.equal(p.prices_checked_at, '2026-12-12');
+  await rejects(rpc('updateProduct', { id, product: { ...product, falabella_url: 'https://otro-sitio.cl/x' } }), 'DATO_INVALIDO');
+  await rejects(rpc('updateProduct', { id, product: { ...product, cmr_price: 0 } }), 'DATO_INVALIDO');
+  await rpc('deleteProduct', { id });
+});
+
+test('Carga de Falabella (db/seed-falabella.sql): 52 modelos y re-ejecutable', async () => {
+  const seed = await readFile('db/seed-falabella.sql', 'utf8');
+  await pool.query(seed);
+  await rpc('adjustStock', { product: (await rpc('core', {})).products.find((p) => p.short_code === '80758957')?.id ?? '', kind: 'inicial', qty: 4, note: '' });
+  await pool.query(seed); // segunda vez: actualiza precios sin tocar el stock
+  const ps = (await rpc('core', {})).products.filter((p) => p.prices_checked_at === '2026-12-12' && p.short_code !== 'FAL1');
+  assert.equal(ps.length, 52);
+  assert.equal(ps.filter((p) => p.category === 'audio').length, 10);
+  assert.ok(ps.every((p) => p.falabella_url === `https://www.falabella.com/falabella-cl/product/${p.short_code}`));
+  assert.ok(ps.every((p) => p.seller === 'Falabella' || p.seller === 'Samsung'));
+  assert.equal(ps.find((p) => p.short_code === '80758957')?.stock, 4, 'volver a cargar no borra el stock');
+  const oled = ps.find((p) => p.short_code === '80758963');
+  assert.deepEqual([oled?.cmr_price, oled?.price, oled?.normal_price, oled?.inches], [849990, 869990, 1599990, 55]);
 });
 
 test('Metas', async () => {
