@@ -86,3 +86,17 @@ test('Validación de parámetros y acciones desconocidas', async () => {
   const g = await handle(new Request('https://app.test/api/rpc'));
   assert.equal(g.status, 405);
 });
+
+test('Errores de configuración de la base se explican claro', async () => {
+  const cookie = `ss_session=${createToken(cfg)}`;
+  const failing = (err: object): ((req: Request) => Promise<Response>) =>
+    createHandler(() => ({ query: async () => { throw Object.assign(new Error('x'), err); } }), () => cfg);
+  const ask = async (h: (req: Request) => Promise<Response>): Promise<string> => {
+    const r = await h(new Request('https://app.test/api/rpc', { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ action: 'core', params: {} }) }));
+    return ((await r.json()) as { error: { code: string } }).error.code;
+  };
+  assert.equal(await ask(failing({ code: '42P01', message: 'relation "products_stock" does not exist' })), 'BASE_SIN_TABLAS');
+  assert.equal(await ask(failing({ code: '28P01', message: 'password authentication failed' })), 'BASE_CREDENCIALES');
+  assert.equal(await ask(failing({ message: 'Error connecting to database: fetch failed' })), 'BASE_CONEXION');
+  assert.equal(await ask(failing({ message: 'algo raro' })), 'ERROR');
+});

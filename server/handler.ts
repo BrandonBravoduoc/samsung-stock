@@ -34,6 +34,19 @@ function dbError(e: unknown): { code: string; message: string } | null {
   }
   if (err.code === '23514') return { code: 'DATO_INVALIDO', message: 'Algún dato no cumple las reglas (revisa UPC, pulgadas y precio).' };
   if (err.code === '22P02') return { code: 'DATO_INVALIDO', message: 'Formato de dato no válido.' };
+  // Problemas de configuración de la base: se explican claro en vez de "error inesperado".
+  if (err.code === '42P01' || err.code === '42883') {
+    return { code: 'BASE_SIN_TABLAS', message: 'La base de datos no tiene las tablas. Ejecuta db/schema.sql en el SQL Editor de Neon y vuelve a intentar.' };
+  }
+  if (err.code === '28P01' || err.code === '28000') {
+    return { code: 'BASE_CREDENCIALES', message: 'Neon rechazó el usuario o la clave. Revisa DATABASE_URL en Vercel (copia de nuevo la connection string).' };
+  }
+  if (err.code === '3D000') {
+    return { code: 'BASE_NO_EXISTE', message: 'La base de datos indicada en DATABASE_URL no existe en Neon. Revisa el nombre al final de la URL.' };
+  }
+  if (/connection string|fetch failed|ENOTFOUND|ECONNREFUSED|getaddrinfo|Error connecting to database/i.test(msg)) {
+    return { code: 'BASE_CONEXION', message: 'No se pudo conectar a Neon. Revisa que DATABASE_URL en Vercel sea la connection string completa (empieza con postgresql://).' };
+  }
   return null;
 }
 

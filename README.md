@@ -110,7 +110,7 @@ Si `DATABASE_URL` apunta a `localhost`, usa tu PostgreSQL local; si no, usa Neon
 
 ```bash
 npm run typecheck           # TypeScript estricto, sin errores
-npm test                    # lógica + PIN/sesión + API (sin base de datos): 19 pruebas
+npm test                    # lógica + PIN/sesión + API (sin base de datos): 20 pruebas
 
 # Con una base de pruebas (PostgreSQL local o una rama de Neon, conexión SIN "-pooler"):
 TEST_DATABASE_URL=postgresql://... npm run test:db        # API + reglas SQL: 8 grupos
